@@ -18,6 +18,7 @@ import (
 	"warreth.dev/gphotos2immich/pkg/gphotosweb"
 	"warreth.dev/gphotos2immich/pkg/immich"
 	"warreth.dev/gphotos2immich/pkg/notify"
+	"warreth.dev/gphotos2immich/pkg/preflight"
 	"warreth.dev/gphotos2immich/pkg/privateimport"
 	"warreth.dev/gphotos2immich/pkg/progress"
 	"warreth.dev/gphotos2immich/pkg/redact"
@@ -39,6 +40,15 @@ type App struct {
 	descriptionCh chan descriptionUpdate
 	configCh      chan struct{}
 	cfgMu         sync.RWMutex
+
+	// preflightRunMu serializes preflight runs; preflightMu guards the
+	// fields below it.
+	preflightRunMu         sync.Mutex
+	preflightMu            sync.Mutex
+	preflightReport        *preflight.Report
+	preflightTimer         *time.Timer
+	unblocked              map[string]bool
+	preflightRunnerFactory func(*config.Config) *preflight.Runner
 }
 
 type descriptionUpdate struct {
@@ -152,10 +162,8 @@ func (a *App) UpdateConfig(cfg *config.Config) {
 	}
 	a.applyNotificationTarget(cfg)
 
-	select {
-	case a.configCh <- struct{}{}:
-	default:
-	}
+	a.wakeSyncLoop()
+	a.schedulePreflight()
 }
 
 // NeedsRestart reports whether a change to one of the connection-level fields
@@ -439,6 +447,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.cfgMu.Unlock()
 	a.applyNotificationTarget(a.Config())
 	progress.AddEvent("info", "system", "Connected to Immich", map[string]any{"name": name})
+	a.RunPreflight(ctx)
 
 	if len(cfg.GooglePhotos) == 0 {
 		a.Logger.Warn("No albums configured; waiting for an album to be added")
@@ -494,6 +503,13 @@ func (a *App) Run(ctx context.Context) error {
 				delete(intervals, url)
 			}
 		}
+		// Albums a newer preflight run cleared sync now instead of waiting
+		// out the interval they were rescheduled to when skipped.
+		for _, key := range a.takeUnblocked() {
+			if _, ok := nextRun[key]; ok {
+				nextRun[key] = time.Now()
+			}
+		}
 
 		albumWorkers := cfg.AlbumWorkers
 		if albumWorkers < 1 {
@@ -511,6 +527,7 @@ func (a *App) Run(ctx context.Context) error {
 				earliest = nextRun[ac.ScheduleKey()]
 			}
 		}
+		due, earliest = a.skipBlockedAlbums(due, nextRun, earliest)
 
 		if len(due) > 0 {
 			progress.BeginCycle(len(due))
@@ -586,11 +603,7 @@ func (a *App) Run(ctx context.Context) error {
 			nowCompleted := time.Now()
 			nextEarliest := nowCompleted.Add(24 * time.Hour)
 			for _, ac := range due {
-				interval, err := time.ParseDuration(ac.SyncInterval)
-				if err != nil || interval == 0 {
-					interval = 24 * time.Hour
-				}
-				nextRun[ac.ScheduleKey()] = nowCompleted.Add(interval)
+				nextRun[ac.ScheduleKey()] = nowCompleted.Add(albumInterval(ac))
 				a.Logger.Info("Scheduled next sync", "album", redact.AlbumLabel(ac.AlbumName, ac.ScheduleKey()), "next_run", nextRun[ac.ScheduleKey()].Format("15:04:05"))
 			}
 			for _, nr := range nextRun {

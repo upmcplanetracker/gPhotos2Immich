@@ -100,6 +100,7 @@ type Server struct {
 	// Nil uses DefaultLibraryLister.
 	LibraryLister LibraryLister
 	library       libraryCache
+	preflight     preflightHooks
 }
 
 func NewServer(configPath string) *Server {
@@ -137,6 +138,7 @@ func (s *Server) Start(addr string, sec Security) error {
 	mux.HandleFunc("/api/notifications/test", s.handleNotificationTest)
 	mux.HandleFunc("/api/google/library/albums", s.handleLibraryAlbums)
 	mux.HandleFunc("/api/google/library/add", s.handleLibraryAdd)
+	mux.HandleFunc("/api/preflight", s.handlePreflight)
 
 	srv := NewHTTPServer(addr, mux, sec)
 	if sec.AuthEnabled() {

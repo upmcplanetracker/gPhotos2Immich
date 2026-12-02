@@ -18,6 +18,9 @@ services:
       # - LISTEN_ADDR=0.0.0.0           # inside the container; restrict with the ports mapping above
       # - WEBUI_PASSWORD_FILE=/run/secrets/webui_password
       # - WEBUI_USER=admin
+      # - WEBUI_LOGIN_MAX_FAILURES=5     # wrong logins before an IP is locked out; 0 = log only
+      # - WEBUI_LOGIN_LOCKOUT=15m        # first lockout; repeats double, up to 24h
+      # - WEBUI_TRUSTED_PROXIES=         # reverse proxy IPs/CIDRs, e.g. 10.89.0.0/16
       # - DISABLE_WEBUI=false
       # - LOG_SECRETS=show
     volumes:

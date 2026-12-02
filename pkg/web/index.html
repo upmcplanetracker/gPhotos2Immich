@@ -881,6 +881,27 @@
             word-break: break-word;
         }
 
+        .preflight-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+        .preflight-list:empty { display: none; }
+        .preflight-row {
+            display: grid;
+            grid-template-columns: 84px 120px minmax(110px, 180px) 1fr;
+            align-items: baseline;
+            gap: 10px;
+            padding: 8px 10px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            font-size: 13px;
+        }
+        .preflight-row .pill { justify-self: start; }
+        .preflight-kind { color: var(--text-muted); }
+        .preflight-target { font-weight: 500; overflow-wrap: anywhere; }
+        .preflight-detail { color: var(--text-muted); overflow-wrap: anywhere; }
+        @media (max-width: 720px) {
+            .preflight-row { grid-template-columns: 84px 1fr; }
+            .preflight-target, .preflight-detail { grid-column: 1 / -1; }
+        }
+
         .test-result { font-size: 12.5px; color: var(--text-muted); }
         .test-result.success { color: var(--success); }
         .test-result.danger { color: var(--danger); }
@@ -1651,6 +1672,18 @@
                                 <button class="btn btn-primary" type="button" onclick="triggerSync()"><svg class="icon"><use href="#icon-sync"/></svg>Sync now</button>
                                 <button class="btn btn-secondary" type="button" onclick="goToSection('albums')">Add album</button>
                                 <button class="btn btn-ghost" type="button" onclick="goToSection('logs')">View logs</button>
+                            </div>
+                        </div>
+
+                        <div class="card" id="preflightCard">
+                            <div class="card-header">
+                                <div><h3>Preflight checks</h3><p>Immich keys and permissions, Google sessions, album links and ntfy. They run at startup and after config changes. A failed check skips only the albums that depend on it.</p></div>
+                                <span class="pill pill-muted" id="preflightPill"><span class="status-dot"></span>Not run</span>
+                            </div>
+                            <div class="preflight-list" id="preflightList"></div>
+                            <div class="button-row">
+                                <button class="btn btn-secondary" type="button" id="preflightBtn" onclick="runPreflight()">Run checks</button>
+                                <span class="test-result" id="preflightMeta" role="status" aria-live="polite"></span>
                             </div>
                         </div>
                     </section>
@@ -5462,6 +5495,92 @@
             }
         }
 
+        const PREFLIGHT_KINDS = {
+            immich: 'Immich',
+            account: 'Account',
+            permissions: 'Permissions',
+            cookies: 'Google session',
+            album: 'Album',
+            ntfy: 'ntfy'
+        };
+        const PREFLIGHT_STATUS = {
+            ok: { pill: 'pill-success', label: 'OK', order: 2 },
+            warn: { pill: 'pill-warning', label: 'Warning', order: 1 },
+            fail: { pill: 'pill-danger', label: 'Failed', order: 0 },
+            skipped: { pill: 'pill-muted', label: 'Skipped', order: 3 }
+        };
+
+        // renderPreflight shows a preflight report: a summary pill and one row
+        // per check, failures first.
+        function renderPreflight(report) {
+            const pill = $('preflightPill');
+            const list = $('preflightList');
+            const meta = $('preflightMeta');
+            if (!report || report.status === 'not_run') {
+                pill.className = 'pill pill-muted';
+                pill.innerHTML = '<span class="status-dot"></span>Not run';
+                list.innerHTML = '';
+                meta.textContent = 'Checks run once the sync starts, or press Run checks.';
+                meta.className = 'test-result';
+                return;
+            }
+            const summary = {
+                ok: ['pill-success', 'All checks passed'],
+                warn: ['pill-warning', `${report.warn} warning${report.warn === 1 ? '' : 's'}`],
+                fail: ['pill-danger', `${report.fail} failed`]
+            }[report.status] || ['pill-muted', 'Unknown'];
+            pill.className = 'pill ' + summary[0];
+            pill.innerHTML = '<span class="status-dot"></span>' + escapeHtml(summary[1]);
+
+            const checks = (report.checks || []).slice().sort((a, b) =>
+                (PREFLIGHT_STATUS[a.status] || PREFLIGHT_STATUS.skipped).order -
+                (PREFLIGHT_STATUS[b.status] || PREFLIGHT_STATUS.skipped).order);
+            list.innerHTML = checks.map(check => {
+                const status = PREFLIGHT_STATUS[check.status] || PREFLIGHT_STATUS.skipped;
+                return `<div class="preflight-row">
+                    <span class="pill ${status.pill}">${status.label}</span>
+                    <span class="preflight-kind">${escapeHtml(PREFLIGHT_KINDS[check.kind] || check.kind)}</span>
+                    <span class="preflight-target">${escapeHtml(check.target)}</span>
+                    <span class="preflight-detail">${escapeHtml(check.detail)}</span>
+                </div>`;
+            }).join('');
+
+            const finished = report.finishedAt ? new Date(report.finishedAt) : null;
+            meta.textContent = finished && !isNaN(finished)
+                ? `Last run ${finished.toLocaleTimeString()}`
+                : '';
+            meta.className = 'test-result';
+        }
+
+        async function loadPreflight() {
+            try {
+                const res = await fetch('/api/preflight');
+                if (!res.ok) return;
+                renderPreflight(await res.json());
+            } catch (err) {
+                // The status poll already reports a lost connection.
+            }
+        }
+
+        async function runPreflight() {
+            const btn = $('preflightBtn');
+            const meta = $('preflightMeta');
+            btn.disabled = true;
+            meta.textContent = 'Running checks...';
+            meta.className = 'test-result';
+            try {
+                const res = await fetch('/api/preflight', { method: 'POST' });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || 'Checks failed to run');
+                renderPreflight(data);
+            } catch (err) {
+                meta.textContent = err.message;
+                meta.className = 'test-result danger';
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
         async function triggerSync() {
             try {
                 const res = await fetch('/api/sync', { method: 'POST' });
@@ -6072,6 +6191,8 @@
         renderWhatsNew();
         loadConfig();
         pollStatus();
+        loadPreflight();
+        setInterval(loadPreflight, 30000);
         connectLive();
         setInterval(() => {
             if (!live.connected) refreshActivity();

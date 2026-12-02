@@ -16,6 +16,7 @@ import (
 	"warreth.dev/gphotos2immich/pkg/app"
 	"warreth.dev/gphotos2immich/pkg/config"
 	"warreth.dev/gphotos2immich/pkg/discovery"
+	"warreth.dev/gphotos2immich/pkg/preflight"
 	"warreth.dev/gphotos2immich/pkg/web"
 )
 
@@ -159,6 +160,26 @@ func main() {
 			default:
 			}
 		}
+
+		// Preflight checks run in whichever app instance is current. Without
+		// one, the Web UI checks config.json directly.
+		webUI.SetPreflight(func(ctx context.Context) *preflight.Report {
+			currentAppMu.RLock()
+			appl := currentApp
+			currentAppMu.RUnlock()
+			if appl == nil {
+				return nil
+			}
+			return appl.RunPreflight(ctx)
+		}, func() *preflight.Report {
+			currentAppMu.RLock()
+			appl := currentApp
+			currentAppMu.RUnlock()
+			if appl == nil {
+				return nil
+			}
+			return appl.Preflight()
+		})
 
 		security, err := web.SecurityFromEnv()
 		if err != nil {

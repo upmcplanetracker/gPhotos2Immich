@@ -100,3 +100,69 @@ deletes a row. Manually pasted rows (no key) behave exactly as before.
 - **Manual (Eric):** picker lists albums; an add shows up in `config.json`; the next cycle imports, including a
   private album; discovery baseline, then a new album appears after creating a shared link; auth prompt; Quadlet with
   `ReadOnly=true`.
+
+---
+
+# Plan: preflight checks, failed-login logging, login lockout
+
+## Decisions (answered by Eric, 2026-12-02)
+
+- **Checks:** per-account Immich keys, Immich key permissions, Google cookies per account, album links and ntfy.
+- **On failure:** warn and keep going. Each failed item is logged and shown in the Web UI. Only the broken part
+  is skipped: albums imported through an account whose Immich key is rejected, private albums whose account
+  cookies fail, and public albums whose share link returns 404/410. Everything else syncs.
+- **When:** at app start (after the Immich connection), after every config change that the app applies, and from
+  a **Run checks** button in the Web UI. Not before every sync.
+- **Failed logins:** logged with the username and client IP, never the password.
+- **Brute force:** per-IP lockout after repeated failures.
+
+## 1. Preflight (`pkg/preflight`, new)
+
+`Runner{Cfg, NewImmich, NewWeb, HTTP, Logger}.Run(ctx) *Report`. Probes are interfaces so tests use fakes.
+
+| Check | How | Result |
+| --- | --- | --- |
+| Immich connection | `GET users/me` with the effective key | fail => whole report marked failed (sync already waits for this) |
+| Account key (each account with `immichApiKey`) | `GET users/me` with that key; the returned id must match `immichUserId` | fail => albums with that `immichAccountId` are blocked |
+| Key permissions (every distinct key) | `GET api-keys/me` -> `permissions`; `all` covers everything | missing => warn (list them). 404 on old Immich => "not checked". Never blocks |
+| Google cookies (each account, plus the cookies file of every private album) | file exists, then `gphotosweb.Client.Validate` | fail => private albums using that file are blocked. Missing file with no private album using it => "not set up" |
+| Album link (each public album) | `GET` the share URL, following redirects | 404/410 => album blocked. Network errors => warn |
+| ntfy (when enabled) | `GET {url}/v1/health` | warn only. No notification is sent |
+
+Required permissions: `asset.read`, `asset.upload`, `asset.update`, `album.create`, `album.read`, `album.update`,
+`albumAsset.create`, `user.read`. Add `asset.download` when the upload direction is enabled, and
+`notification.create` for the primary key when Immich notifications are enabled.
+
+Logs never show keys, emails or share URLs. Albums use `redact.AlbumLabel`, and accounts use name or id.
+
+## 2. App wiring (`pkg/app`, `main.go`)
+
+- `App.RunPreflight(ctx)` stores the latest report under a mutex. `Run` calls it after "Connected to Immich",
+  and `UpdateConfig` re-runs it in the background.
+- The sync loop skips a blocked album: it logs a warning, marks the album failed on the Activity page, and
+  schedules it for its next interval, so it doesn't retry in a tight loop.
+- The Web UI gets `SetPreflight(run, latest)`, the same pattern as `SetSyncBack`.
+
+## 3. Web (`pkg/web`)
+
+- `GET /api/preflight` returns the latest report. `POST /api/preflight` runs the checks now and returns the result.
+- Dashboard card **Preflight checks**: a Run checks button, a summary pill and one row per check.
+
+## 4. Login logging and lockout (`pkg/web/security.go`, `loginguard.go`)
+
+- A request without an `Authorization` header still gets a plain 401 browser prompt and is **not** counted.
+- Wrong credentials: log `Web UI login failed user="x" ip=1.2.3.4 failures=n/5`.
+- After `WEBUI_LOGIN_MAX_FAILURES` (default 5) failures within the lockout window, that IP gets `429` +
+  `Retry-After` for `WEBUI_LOGIN_LOCKOUT` (default 15m). Credentials aren't checked while locked. A repeat
+  lockout within 24h doubles the duration, up to 24h. A successful login clears the IP's failures. The lockout is
+  logged once.
+- State lives in memory (a restart clears it) and is pruned, with a cap on the number of tracked IPs.
+- Client IP comes from `RemoteAddr`. `WEBUI_TRUSTED_PROXIES` (IPs/CIDRs) enables `X-Forwarded-For`: the
+  right-most address that isn't a trusted proxy wins.
+- `/healthz` stays unauthenticated and is never counted.
+
+## Verification
+
+Unit tests for every check (fake probes and an httptest server), for blocking in the sync loop, for the API
+endpoints and for the lockout, including the browser-prompt case, success reset, expiry, doubling,
+trusted-proxy parsing and the 429 response. Then gofmt, vet, the full test suite and CI.

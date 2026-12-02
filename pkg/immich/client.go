@@ -650,6 +650,33 @@ func (c *Client) GetUserOnce(ctx context.Context) (string, string, error) {
 	return user.Id, user.Name, nil
 }
 
+// ErrAPIKeyInfoUnsupported is returned by MyAPIKeyPermissions when the Immich
+// server has no endpoint that describes the calling API key (older versions).
+var ErrAPIKeyInfoUnsupported = errors.New("immich server does not report API key permissions")
+
+// MyAPIKeyPermissions returns the permissions of the API key used by this
+// client, as reported by GET /api-keys/me. A key with every permission reports
+// "all". It returns ErrAPIKeyInfoUnsupported when the server has no such
+// endpoint. It makes a single request without the retry loop.
+func (c *Client) MyAPIKeyPermissions(ctx context.Context) ([]string, error) {
+	body, status, err := c.doHTTP(ctx, http.MethodGet, "api-keys/me", nil, "")
+	if err != nil {
+		// Without the endpoint, "me" is either an unknown route (404) or is
+		// rejected as an invalid key id by GET /api-keys/{id} (400).
+		if status == http.StatusNotFound || status == http.StatusBadRequest {
+			return nil, ErrAPIKeyInfoUnsupported
+		}
+		return nil, err
+	}
+	var key struct {
+		Permissions []string `json:"permissions"`
+	}
+	if err := json.Unmarshal(body, &key); err != nil {
+		return nil, fmt.Errorf("decode api key: %w", err)
+	}
+	return key.Permissions, nil
+}
+
 // ListUsers returns every user on the Immich server.
 func (c *Client) ListUsers(ctx context.Context) ([]User, error) {
 	body, err := c.request(ctx, "GET", "users", nil, "")
