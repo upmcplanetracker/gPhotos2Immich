@@ -40,6 +40,9 @@ type App struct {
 	descriptionCh chan descriptionUpdate
 	configCh      chan struct{}
 	cfgMu         sync.RWMutex
+	// logLevel is the Logger's level; UpdateConfig switches it when the
+	// debug option changes.
+	logLevel *slog.LevelVar
 
 	// preflightRunMu serializes preflight runs; preflightMu guards the
 	// fields below it.
@@ -62,10 +65,8 @@ func New(cfg *config.Config) (*App, error) {
 	// Register the connection secrets before the first log line so every
 	// handler created here masks them by default.
 	redact.SetSecrets(cfg.SensitiveValues())
-	level := slog.LevelInfo
-	if cfg.Debug {
-		level = slog.LevelDebug
-	}
+	level := new(slog.LevelVar)
+	level.Set(logLevelFor(cfg))
 	logger := newLogger(os.Stdout, level)
 	workers := cfg.Workers
 	if workers < 1 {
@@ -86,6 +87,7 @@ func New(cfg *config.Config) (*App, error) {
 	logger.Info("Loaded persistent dedup state", "entries", syncState.Count())
 
 	application := &App{
+		logLevel:      level,
 		Cfg:           cfg,
 		Client:        client,
 		GPClient:      gpClient,
@@ -109,9 +111,19 @@ func New(cfg *config.Config) (*App, error) {
 	return application, nil
 }
 
+// logLevelFor returns the log level the config asks for: debug when the
+// "debug" option is on, info otherwise.
+func logLevelFor(cfg *config.Config) slog.Level {
+	if cfg != nil && cfg.Debug {
+		return slog.LevelDebug
+	}
+	return slog.LevelInfo
+}
+
 // newLogger builds the application logger with the short time format and the
-// secret redaction used by every service.
-func newLogger(w io.Writer, level slog.Level) *slog.Logger {
+// secret redaction used by every service. Passing a *slog.LevelVar lets the
+// level change while the app runs.
+func newLogger(w io.Writer, level slog.Leveler) *slog.Logger {
 	opts := &slog.HandlerOptions{
 		Level: level,
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
@@ -153,6 +165,10 @@ func (a *App) UpdateConfig(cfg *config.Config) {
 	a.cfgMu.Lock()
 	a.Cfg = cfg
 	a.cfgMu.Unlock()
+	// The Debug logging switch applies at once, without a restart.
+	if a.logLevel != nil {
+		a.logLevel.Set(logLevelFor(cfg))
+	}
 
 	if a.SyncBack != nil {
 		a.SyncBack.SetAccounts(cfg.Accounts, cfg.GoogleUpload.StrictAccountMatching)

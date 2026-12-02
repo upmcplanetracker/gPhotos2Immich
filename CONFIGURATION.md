@@ -145,7 +145,7 @@ Settings in the Web UI save automatically as you change them. The top bar shows 
 | `defaultImportAccount` | string | first account with a key | Account id that owns new imports and provides the Immich connection. |
 | `defaultGoogleAccount` | string | first account with Google | Account id used when a photo's Immich owner has no linked Google account. |
 | `apiKey` | string | none | Legacy internal mirror of the default import account's key. Do not set it by hand. |
-| `debug` | bool | `false` | Enable verbose debug logging. When disabled, displays clean progress bars with speed and ETA. |
+| `debug` | bool | `false` | Log every photo and dedup decision. When disabled, the log shows a summary per album and progress bars with speed and ETA. Switching it in the Web UI (**Advanced → Diagnostics**) applies immediately; editing `config.json` needs a restart. |
 | `workers` | int | `1` | Number of concurrent download/upload workers **per album**. Controls how many photos within a single album are downloaded and uploaded in parallel. Higher values speed up large albums but use more bandwidth and memory. |
 | `albumWorkers` | int | `1` | Number of albums processed **concurrently**. Controls how many albums are synced at the same time. Useful when you have many albums configured and want to process several in parallel. |
 | `strictMetadata` | bool | `false` | Skip items with missing/invalid dates instead of uploading with current date. Skipped URLs are logged for manual review. |

@@ -160,6 +160,19 @@ One gPhotos2Immich instance can import for several people on the same Immich ser
 
 The preflight checks confirm that each account's key works and belongs to the right Immich user. If one person's key breaks, only that person's albums are skipped.
 
+## Logs
+
+Logs go to the container output (`podman logs -f <container>` or `journalctl --user -u <service>`) and to the **Logs** page in the Web UI. API keys, email addresses and album share keys are redacted (see `LOG_SECRETS`).
+
+**Normal logging (the default)** shows a few lines per album and sync: which album is syncing, how many photos it found, a `Sync finished added=… skipped=… failed=…` summary and the next scheduled run. Preflight results, warnings, errors and failed Web UI logins are always logged.
+
+**Debug logging** adds a line for every photo: `Asset already in album`, `Downloading item`, `Uploaded item`, dedup decisions and progress every 100 items. A 400-photo album then logs 400+ lines on every sync, even when nothing changed. Turn it on only while troubleshooting.
+
+To switch it:
+
+- **Web UI:** **Advanced → Diagnostics → Debug logging**. This applies immediately, no restart needed.
+- **`config.json`:** set `"debug": false` (or `true`), then restart the container. Edits to the file are read at startup.
+
 ## Documentation
 
 [CONFIGURATION.md](CONFIGURATION.md) covers every option, the album picker and auto-add, the upload direction, private albums, notifications, and the HTTP endpoints. [home-assistant.yaml](home-assistant.yaml) has a Home Assistant example.
