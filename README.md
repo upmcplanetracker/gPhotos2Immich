@@ -50,11 +50,77 @@ Restart=always
 WantedBy=default.target
 ```
 
+The unit is named after the file: `gphotos2immich.container` becomes `gphotos2immich.service`. If you name the file differently, use that name in the commands below.
+
+**1. Create the config and data folders.** This skips `config.json` if it already exists:
+
 ```bash
-mkdir -p ~/gphotos2immich/data && echo '{"googlePhotos": []}' > ~/gphotos2immich/config.json
-printf '%s' 'choose-a-password' | podman secret create gphotos2immich-webui -
-systemctl --user daemon-reload && systemctl --user start gphotos2immich
+mkdir -p ~/gphotos2immich/data
+[ -f ~/gphotos2immich/config.json ] || echo '{"googlePhotos": []}' > ~/gphotos2immich/config.json
 ```
+
+**2. Create the Web UI password as a Podman secret.** You don't write a secret file yourself. `Secret=` in the unit refers to a Podman secret, which Podman mounts at `/run/secrets/webui_password` when the container starts. The prompt below keeps the password out of your shell history:
+
+```bash
+read -rsp 'WebUI password: ' pw; echo
+printf '%s' "$pw" | podman secret create gphotos2immich-webui -
+unset pw
+podman secret ls    # confirm gphotos2immich-webui is listed
+```
+
+**3. Start the service:**
+
+```bash
+systemctl --user daemon-reload
+systemctl --user start gphotos2immich
+journalctl --user -u gphotos2immich -n 30
+```
+
+When the password loads, the log shows `Config Web UI running on http://:8080 (password protected)`.
+
+**4. Log in.** Open `http://127.0.0.1:8080`. The browser asks for a username and a password:
+
+- **Username:** `admin`. To change it, add `Environment=WEBUI_USER=yourname` under `[Container]`, then run `systemctl --user daemon-reload && systemctl --user restart gphotos2immich`.
+- **Password:** the one you stored in step 2.
+
+The example publishes the port on `127.0.0.1` only. To reach the UI from another machine, use `PublishPort=8080:8080`, or a different host port such as `PublishPort=8087:8080` if 8080 is taken, or put it behind a reverse proxy.
+
+**Changing the password.** A running container keeps the old secret, so replace the secret and restart:
+
+```bash
+podman secret rm gphotos2immich-webui
+read -rsp 'New password: ' pw; echo; printf '%s' "$pw" | podman secret create gphotos2immich-webui -; unset pw
+systemctl --user restart gphotos2immich
+```
+
+### Troubleshooting
+
+- **The service won't start, or exits right away.** Check whether another container with the same name or port is already running: `podman ps -a`. Stop or remove the old one (`podman rm -f gphotos2immich`) and start the service again.
+- **Where the logs are.** `journalctl --user -u gphotos2immich` for the service, or `podman logs -f gphotos2immich` for the container.
+- **"no secret with name or id".** The secret from step 2 is missing. Check with `podman secret ls`.
+- **Run it in the foreground.** Stop the service, then run the same settings by hand to see what goes wrong:
+
+  ```bash
+  systemctl --user stop gphotos2immich
+  podman run --rm -it --name gphotos2immich-test \
+    --userns keep-id:uid=1000,gid=1000 --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -p 127.0.0.1:8080:8080 -e TZ=America/New_York \
+    --secret gphotos2immich-webui,type=mount,target=/run/secrets/webui_password \
+    -e WEBUI_PASSWORD_FILE=/run/secrets/webui_password \
+    -v "$HOME/gphotos2immich/config.json:/app/config.json:Z" \
+    -v "$HOME/gphotos2immich/data:/app/data:Z" \
+    ghcr.io/upmcplanetracker/gphotos2immich:latest
+  ```
+
+  If your unit uses `Network=`, `User=` or other options, add the matching `podman run` flags. To print the exact command Quadlet generates: `/usr/lib/systemd/system-generators/podman-system-generator --user --dryrun`.
+- **To check the mounts from inside the container**, replace the last line of that command with:
+
+  ```bash
+    --entrypoint sh ghcr.io/upmcplanetracker/gphotos2immich:latest \
+    -c 'id; ls -ln /run/secrets/ /app/config.json /app/data'
+  ```
+
+- **"Invalid config" in the log.** This doesn't stop the app. It keeps the Web UI running and waits for you to fix the config there. A common cause is an account with an empty `id` or `immichUserId`.
 
 ### Docker Compose
 
@@ -68,7 +134,8 @@ Then open the Web UI on port 8080, connect Immich, add an account with browser c
 | --- | --- | --- |
 | `PORT` | `8080` | Web UI port |
 | `LISTEN_ADDR` | all interfaces | Bind address for the Web UI |
-| `WEBUI_PASSWORD` / `WEBUI_PASSWORD_FILE` | none | Enables Basic auth (user `WEBUI_USER`, default `admin`) |
+| `WEBUI_PASSWORD` / `WEBUI_PASSWORD_FILE` | none | Enables Basic auth. The file (a Podman or Docker secret) wins over the variable |
+| `WEBUI_USER` | `admin` | Basic auth username |
 | `DISABLE_WEBUI` | `false` | Run headless from `config.json` |
 | `IMMICH_API_URL` / `IMMICH_API_KEY` | none | Override the Immich connection in `config.json` |
 | `LOG_SECRETS` | redacted | `show` disables log redaction while debugging |
