@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,15 +33,50 @@ type Security struct {
 	// User and Password enable HTTP Basic authentication when Password is set.
 	User     string
 	Password string
+	// MaxLoginFailures locks a client IP out after this many wrong logins
+	// within LoginLockout. Zero turns lockouts off (failures are still
+	// logged); SecurityFromEnv defaults it to DefaultMaxLoginFailures.
+	MaxLoginFailures int
+	// LoginLockout is the first lockout and the failure-counting window.
+	// Repeat lockouts within a day double, up to a day.
+	LoginLockout time.Duration
+	// TrustedProxies are reverse proxies whose X-Forwarded-For header names
+	// the real client for the lockout.
+	TrustedProxies []*net.IPNet
 }
 
 // SecurityFromEnv reads WEBUI_USER (default "admin"), WEBUI_PASSWORD and
 // WEBUI_PASSWORD_FILE. The file wins so the password can come from a Podman or
-// Docker secret instead of the environment.
+// Docker secret instead of the environment. It also reads the login lockout
+// settings WEBUI_LOGIN_MAX_FAILURES, WEBUI_LOGIN_LOCKOUT and
+// WEBUI_TRUSTED_PROXIES.
 func SecurityFromEnv() (Security, error) {
 	sec := Security{
-		User:     strings.TrimSpace(os.Getenv("WEBUI_USER")),
-		Password: os.Getenv("WEBUI_PASSWORD"),
+		User:             strings.TrimSpace(os.Getenv("WEBUI_USER")),
+		Password:         os.Getenv("WEBUI_PASSWORD"),
+		MaxLoginFailures: DefaultMaxLoginFailures,
+		LoginLockout:     DefaultLoginLockout,
+	}
+	if value := strings.TrimSpace(os.Getenv("WEBUI_LOGIN_MAX_FAILURES")); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 {
+			return sec, fmt.Errorf("WEBUI_LOGIN_MAX_FAILURES must be a whole number >= 0, got %q", value)
+		}
+		sec.MaxLoginFailures = n
+	}
+	if value := strings.TrimSpace(os.Getenv("WEBUI_LOGIN_LOCKOUT")); value != "" {
+		d, err := time.ParseDuration(value)
+		if err != nil || d <= 0 {
+			return sec, fmt.Errorf("WEBUI_LOGIN_LOCKOUT must be a positive duration such as 15m, got %q", value)
+		}
+		sec.LoginLockout = d
+	}
+	if value := strings.TrimSpace(os.Getenv("WEBUI_TRUSTED_PROXIES")); value != "" {
+		proxies, err := parseTrustedProxies(value)
+		if err != nil {
+			return sec, fmt.Errorf("WEBUI_TRUSTED_PROXIES: %w", err)
+		}
+		sec.TrustedProxies = proxies
 	}
 	if sec.User == "" {
 		sec.User = "admin"
@@ -78,9 +114,15 @@ func NewHTTPServer(addr string, handler http.Handler, sec Security) *http.Server
 }
 
 // harden applies, in order: security headers, the unauthenticated health
-// check, Basic authentication, the same-origin check for state-changing
-// requests, and the body size limit.
+// check, the login lockout and Basic authentication, the same-origin check
+// for state-changing requests, and the body size limit.
 func harden(next http.Handler, sec Security) http.Handler {
+	return hardenWithGuard(next, sec, newLoginGuard(sec.MaxLoginFailures, sec.LoginLockout))
+}
+
+// hardenWithGuard is harden with an explicit login guard, so tests can
+// control its clock.
+func hardenWithGuard(next http.Handler, sec Security, guard *loginGuard) http.Handler {
 	userHash := sha256.Sum256([]byte(sec.User))
 	passHash := sha256.Sum256([]byte(sec.Password))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,16 +144,30 @@ func harden(next http.Handler, sec Security) http.Handler {
 		}
 
 		if sec.AuthEnabled() {
+			ip := clientIP(r, sec.TrustedProxies)
+			// A locked-out client gets no answer about its credentials at
+			// all, so it cannot keep guessing during the lockout.
+			if wait, locked := guard.lockedFor(ip); locked {
+				h.Set("Retry-After", retryAfterSeconds(wait))
+				http.Error(w, "Too many failed logins. Try again later.", http.StatusTooManyRequests)
+				return
+			}
 			user, pass, ok := r.BasicAuth()
 			u := sha256.Sum256([]byte(user))
 			p := sha256.Sum256([]byte(pass))
 			userOK := subtle.ConstantTimeCompare(u[:], userHash[:]) == 1
 			passOK := subtle.ConstantTimeCompare(p[:], passHash[:]) == 1
 			if !ok || !userOK || !passOK {
+				// No Authorization header is the browser asking which
+				// credentials to send, not a failed login.
+				if ok {
+					guard.fail(ip, user)
+				}
 				h.Set("WWW-Authenticate", `Basic realm="gPhotos2Immich", charset="UTF-8"`)
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
 			}
+			guard.succeed(ip)
 		}
 
 		if !safeMethod(r.Method) && !sameOrigin(r) {

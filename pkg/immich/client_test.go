@@ -365,3 +365,52 @@ func TestDownloadAssetKeepsOtherForbiddenErrors(t *testing.T) {
 		t.Fatalf("err = %v, want an unrelated forbidden error", err)
 	}
 }
+
+func TestMyAPIKeyPermissions(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		want    []string
+		wantErr error
+		anyErr  bool
+	}{
+		{name: "scoped key", status: http.StatusOK, body: `{"id":"k","name":"sync","permissions":["asset.read","album.read"]}`, want: []string{"asset.read", "album.read"}},
+		{name: "all permissions", status: http.StatusOK, body: `{"permissions":["all"]}`, want: []string{"all"}},
+		{name: "unknown route", status: http.StatusNotFound, body: `{"message":"Not Found"}`, wantErr: ErrAPIKeyInfoUnsupported},
+		{name: "me is not a uuid", status: http.StatusBadRequest, body: `{"message":["id must be a UUID"]}`, wantErr: ErrAPIKeyInfoUnsupported},
+		{name: "rejected key", status: http.StatusUnauthorized, body: `{"message":"Invalid API key"}`, anyErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/api-keys/me" || r.Header.Get("x-api-key") != "key-1" {
+					t.Errorf("unexpected request %s key=%q", r.URL.Path, r.Header.Get("x-api-key"))
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			got, err := NewClient(server.URL+"/api", "key-1", 1).MyAPIKeyPermissions(context.Background())
+			switch {
+			case tt.wantErr != nil:
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+			case tt.anyErr:
+				var httpErr *HTTPError
+				if !errors.As(err, &httpErr) || httpErr.StatusCode != tt.status {
+					t.Fatalf("err = %v, want HTTP %d", err, tt.status)
+				}
+			default:
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if strings.Join(got, ",") != strings.Join(tt.want, ",") {
+					t.Fatalf("permissions = %v, want %v", got, tt.want)
+				}
+			}
+		})
+	}
+}

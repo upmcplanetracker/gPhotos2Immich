@@ -18,8 +18,24 @@ The `IMMICH_API_KEY` and `IMMICH_API_URL` environment variables override the cor
 | `WEBUI_PASSWORD_FILE` | none | Reads the password from a file (a Podman or Docker secret). Wins over `WEBUI_PASSWORD`. A trailing newline is ignored. |
 | `WEBUI_USER` | `admin` | Basic authentication user name. |
 | `DISABLE_WEBUI` | `false` | Set to `true` to run without the Web UI. |
+| `WEBUI_LOGIN_MAX_FAILURES` | `5` | Wrong logins one client IP may make within `WEBUI_LOGIN_LOCKOUT` before it is locked out. `0` turns the lockout off (failed logins are still logged). |
+| `WEBUI_LOGIN_LOCKOUT` | `15m` | Length of the first lockout and the window in which failures are counted. A repeat lockout within a day doubles, up to 24 hours. |
+| `WEBUI_TRUSTED_PROXIES` | none | Comma-separated IPs or CIDR ranges of reverse proxies, e.g. `10.89.0.0/16`. Requests from them are attributed to the right-most `X-Forwarded-For` address that is not a trusted proxy. |
 
 The Web UI always sends `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a Content Security Policy. It caps request bodies at 4 MiB and refuses state-changing requests (`POST`, `DELETE`) that a browser sends from another site. Scripts such as curl or Home Assistant, which send no browser headers, are not affected. Basic authentication covers them when a password is set: Home Assistant's `rest_command` takes `username`/`password`.
+
+#### Failed logins and lockout
+
+Every wrong login is logged with the username and the client IP, never the password:
+
+```
+Web UI login failed user="admin" ip=192.168.1.50 failures=1/5
+Web UI login locked out ip=192.168.1.50 for=15m0s lockouts=1
+```
+
+A request without credentials is the browser asking for the login prompt and is not counted. After `WEBUI_LOGIN_MAX_FAILURES` wrong logins within `WEBUI_LOGIN_LOCKOUT`, that IP gets `429 Too Many Requests` with `Retry-After`, even with the right password, until the lockout ends. A correct login clears the IP's failures. The state lives in memory, so restarting the container ends every lockout. The log lines have a fixed format for fail2ban or CrowdSec.
+
+The lockout applies to the address the app sees. Behind a reverse proxy, set `WEBUI_TRUSTED_PROXIES` to the proxy's address, otherwise every visitor shares the proxy's IP. Some rootless Podman setups (a user-defined network with the default `rootlessport` port forwarding) also replace the client address with an internal one. If every `ip=` in the log is the same internal address, the lockout is shared by all clients. In that case keep the Web UI on a trusted network, or raise `WEBUI_LOGIN_MAX_FAILURES`.
 
 `GET /healthz` answers `ok` without authentication. The image's `HEALTHCHECK` runs `gphotos2immich healthcheck`, which probes that endpoint on `LISTEN_ADDR`/`PORT` (`127.0.0.1` when listening on all interfaces) and passes when the Web UI is disabled.
 
@@ -36,6 +52,23 @@ Set `LOG_SECRETS=show` to keep full values in the logs while debugging. Any othe
 Your Immich API key needs these permissions (or use "All" for simplicity):
 
 `asset.read` · `asset.upload` · `asset.update` · `album.create` · `album.read` · `album.update` · `albumAsset.create` · `user.read`
+
+The upload direction (Immich to Google Photos) also needs `asset.download`, and Immich notifications need `notification.create` on the main key. The preflight checks report any key that lacks them.
+
+## Preflight checks
+
+The app checks every credential and endpoint it depends on at startup (right after it connects to Immich), a few seconds after a config change, and when you press **Run checks** on the dashboard. The Web UI button also works when the sync can't start, for example with a broken config, because it then checks `config.json` directly.
+
+| Check | What it does | When it fails |
+| --- | --- | --- |
+| Immich | `GET users/me` with the main key | Reported. Syncing waits for Immich anyway. |
+| Account | `GET users/me` with each account's `immichApiKey`; the user must match `immichUserId` | Albums imported through that account are skipped. |
+| Permissions | `GET api-keys/me` for each distinct key; `all` covers everything | Warning only, listing the missing permissions. Immich versions without the endpoint show "skipped". |
+| Google session | The account's cookies file exists and Google accepts it | Private albums that use the session are skipped. Accounts without a private album only get a warning. |
+| Album | `GET` each share link, following redirects | A 404 or 410 skips the album. Other errors are warnings. |
+| ntfy | `GET <ntfy url>/v1/health` when ntfy is enabled; no notification is sent | Warning only. |
+
+A failed check never stops the app. Everything that doesn't depend on the failed item keeps syncing. A skipped album is logged (`Skipping album until its preflight check passes`), shown on the Activity page and retried at its next interval. When a later run passes, for example after you fix a key, the album syncs right away. Results show on the dashboard and in the log (`Preflight check failed kind=... target=... detail=...`). They never contain API keys, email addresses or share URLs.
 
 ## Example `config.json`
 
@@ -334,4 +367,5 @@ When the Web UI is enabled, the embedded server provides the following endpoints
 | `/api/google/private/cancel` | `POST` | Cancel the running private import. |
 | `/api/google/library/albums` | `GET` | List every album of an account for the album picker. Query `account=<id>` (empty: default import account) and `refresh=1` to bypass the 60-second cache. |
 | `/api/google/library/add` | `POST` | Add picked albums to the sync list. Body `{"account":"","keys":["<albumKey>"],"syncInterval":"12h"}`. |
+| `/api/preflight` | `GET` / `POST` | `GET` returns the latest preflight report (`{"status":"not_run"}` before the first run). `POST` runs the checks now and returns the report; a second `POST` while one is running gets `409`. |
 | `/healthz` | `GET` | Liveness check. Always unauthenticated; returns `ok`. |

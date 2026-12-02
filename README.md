@@ -12,8 +12,10 @@ Syncs Google Photos albums into [Immich](https://immich.app) on a schedule. It c
 - **Auto-add new albums (optional).** Watches a Google account and adds new albums that have a share link to the sync list. The first scan records a baseline, and removed albums stay removed.
 - **Hardening.**
   - Optional Web UI password (`WEBUI_PASSWORD` / `WEBUI_PASSWORD_FILE`) and a bind address (`LISTEN_ADDR`).
+  - Failed logins are logged with the username and IP, and an IP is locked out after 5 wrong logins (`WEBUI_LOGIN_MAX_FAILURES`, `WEBUI_LOGIN_LOCKOUT`, `WEBUI_TRUSTED_PROXIES`).
   - Request timeouts, body limits, cross-site request blocking and security headers.
   - Runs as UID 1000 with no root entrypoint, works with a read-only root filesystem and all capabilities dropped, and has a built-in health check.
+- **Preflight checks.** At startup, after config changes and from a dashboard button, the app checks every Immich key (and that it belongs to the right user), key permissions, each Google browser session, every shared album link and ntfy. A failed check skips only the albums that depend on it.
 - **amd64-only image** at `ghcr.io/upmcplanetracker/gphotos2immich`. CI is trimmed to the Docker build plus Dependabot.
 
 ## Quick start
@@ -139,6 +141,8 @@ Then open the Web UI on port 8080, connect Immich, add an account with browser c
 | `DISABLE_WEBUI` | `false` | Run headless from `config.json` |
 | `IMMICH_API_URL` / `IMMICH_API_KEY` | none | Override the Immich connection in `config.json` |
 | `LOG_SECRETS` | redacted | `show` disables log redaction while debugging |
+| `WEBUI_LOGIN_MAX_FAILURES` / `WEBUI_LOGIN_LOCKOUT` | `5` / `15m` | Lock an IP out after this many wrong logins; repeat lockouts double, up to 24h. `0` turns the lockout off |
+| `WEBUI_TRUSTED_PROXIES` | none | Reverse proxy IPs/CIDRs whose `X-Forwarded-For` names the real client |
 
 **Without a password the Web UI is open to anyone who can reach it.** It holds Immich API keys and Google session cookies, so set a password or bind it to localhost.
 
