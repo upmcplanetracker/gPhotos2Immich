@@ -33,7 +33,7 @@ func (a *App) processPrivateAlbum(ctx context.Context, ac config.GooglePhotosCon
 	if title == "" {
 		title = redact.AlbumLabel("", ac.ScheduleKey())
 	}
-	logger := a.Logger.With("album_ref", redact.Ref(ac.ScheduleKey()))
+	logger := a.Logger.With("account", a.accountLabel(ac), "album_ref", redact.Ref(ac.ScheduleKey()))
 	logger.Info("Syncing private Google Photos album", "title", title)
 
 	albumClient := a.immichClientFor(ac)

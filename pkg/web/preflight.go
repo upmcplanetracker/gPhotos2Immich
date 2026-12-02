@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/config"
+	"warreth.dev/gphotos2immich/pkg/logfmt"
 	"warreth.dev/gphotos2immich/pkg/preflight"
 	"warreth.dev/gphotos2immich/pkg/redact"
 )
@@ -106,14 +107,14 @@ func (s *Server) runPreflight(ctx context.Context) *preflight.Report {
 	return report
 }
 
-// standaloneLogAttr matches the app logger: no level key, a short time and
-// secret redaction.
+// standaloneLogAttr matches the app logger: no level key, the shared
+// timestamp format and secret redaction.
 func standaloneLogAttr(groups []string, a slog.Attr) slog.Attr {
 	switch a.Key {
 	case slog.LevelKey:
 		return slog.Attr{}
 	case slog.TimeKey:
-		return slog.String(slog.TimeKey, a.Value.Time().Format("15:04:05"))
+		return slog.String(slog.TimeKey, logfmt.Timestamp(a.Value.Time()))
 	}
 	return redact.ReplaceAttr(groups, a)
 }

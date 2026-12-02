@@ -17,6 +17,7 @@ import (
 	"warreth.dev/gphotos2immich/pkg/googlephotos"
 	"warreth.dev/gphotos2immich/pkg/gphotosweb"
 	"warreth.dev/gphotos2immich/pkg/immich"
+	"warreth.dev/gphotos2immich/pkg/logfmt"
 	"warreth.dev/gphotos2immich/pkg/notify"
 	"warreth.dev/gphotos2immich/pkg/preflight"
 	"warreth.dev/gphotos2immich/pkg/privateimport"
@@ -36,10 +37,16 @@ type App struct {
 	PrivateImport *privateimport.Manager
 	Notifier      *notify.Service
 	ImmichUserID  string
-	syncCh        chan struct{}
-	descriptionCh chan descriptionUpdate
-	configCh      chan struct{}
-	cfgMu         sync.RWMutex
+	// immichUserName is the name of the Immich user behind the main key,
+	// used to label log lines when no accounts are configured.
+	immichUserName string
+	syncCh         chan struct{}
+	descriptionCh  chan descriptionUpdate
+	configCh       chan struct{}
+	cfgMu          sync.RWMutex
+	// logLevel is the Logger's level; UpdateConfig switches it when the
+	// debug option changes.
+	logLevel *slog.LevelVar
 
 	// preflightRunMu serializes preflight runs; preflightMu guards the
 	// fields below it.
@@ -62,10 +69,8 @@ func New(cfg *config.Config) (*App, error) {
 	// Register the connection secrets before the first log line so every
 	// handler created here masks them by default.
 	redact.SetSecrets(cfg.SensitiveValues())
-	level := slog.LevelInfo
-	if cfg.Debug {
-		level = slog.LevelDebug
-	}
+	level := new(slog.LevelVar)
+	level.Set(logLevelFor(cfg))
 	logger := newLogger(os.Stdout, level)
 	workers := cfg.Workers
 	if workers < 1 {
@@ -86,6 +91,7 @@ func New(cfg *config.Config) (*App, error) {
 	logger.Info("Loaded persistent dedup state", "entries", syncState.Count())
 
 	application := &App{
+		logLevel:      level,
 		Cfg:           cfg,
 		Client:        client,
 		GPClient:      gpClient,
@@ -109,9 +115,19 @@ func New(cfg *config.Config) (*App, error) {
 	return application, nil
 }
 
+// logLevelFor returns the log level the config asks for: debug when the
+// "debug" option is on, info otherwise.
+func logLevelFor(cfg *config.Config) slog.Level {
+	if cfg != nil && cfg.Debug {
+		return slog.LevelDebug
+	}
+	return slog.LevelInfo
+}
+
 // newLogger builds the application logger with the short time format and the
-// secret redaction used by every service.
-func newLogger(w io.Writer, level slog.Level) *slog.Logger {
+// secret redaction used by every service. Passing a *slog.LevelVar lets the
+// level change while the app runs.
+func newLogger(w io.Writer, level slog.Leveler) *slog.Logger {
 	opts := &slog.HandlerOptions{
 		Level: level,
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
@@ -119,8 +135,7 @@ func newLogger(w io.Writer, level slog.Level) *slog.Logger {
 				return slog.Attr{}
 			}
 			if a.Key == slog.TimeKey {
-				t := a.Value.Time()
-				return slog.String(slog.TimeKey, t.Format("15:04:05"))
+				return slog.String(slog.TimeKey, logfmt.Timestamp(a.Value.Time()))
 			}
 			return redact.ReplaceAttr(groups, a)
 		},
@@ -153,6 +168,10 @@ func (a *App) UpdateConfig(cfg *config.Config) {
 	a.cfgMu.Lock()
 	a.Cfg = cfg
 	a.cfgMu.Unlock()
+	// The Debug logging switch applies at once, without a restart.
+	if a.logLevel != nil {
+		a.logLevel.Set(logLevelFor(cfg))
+	}
 
 	if a.SyncBack != nil {
 		a.SyncBack.SetAccounts(cfg.Accounts, cfg.GoogleUpload.StrictAccountMatching)
@@ -444,6 +463,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.Logger.Info("Connected to Immich", "user_id", id, "name", name)
 	a.cfgMu.Lock()
 	a.ImmichUserID = id
+	a.immichUserName = name
 	a.cfgMu.Unlock()
 	a.applyNotificationTarget(a.Config())
 	progress.AddEvent("info", "system", "Connected to Immich", map[string]any{"name": name})
@@ -561,7 +581,9 @@ func (a *App) Run(ctx context.Context) error {
 					defer wg.Done()
 					sem <- struct{}{}
 					defer func() { <-sem }()
-					resultsCh <- a.processAlbum(ctx, ac, albumCache, globalAssets)
+					result := a.processAlbum(ctx, ac, albumCache, globalAssets)
+					result.Account = a.accountLabel(ac)
+					resultsCh <- result
 				}(ac)
 			}
 			wg.Wait()
@@ -569,7 +591,9 @@ func (a *App) Run(ctx context.Context) error {
 
 			var added, skipped, failed int
 			var failedAlbums []string
+			var results []albumRunResult
 			for result := range resultsCh {
+				results = append(results, result)
 				added += result.Added
 				skipped += result.Skipped
 				failed += result.Failed
@@ -577,6 +601,7 @@ func (a *App) Run(ctx context.Context) error {
 					failedAlbums = append(failedAlbums, fmt.Sprintf("%s: %v", result.Album, result.Err))
 				}
 			}
+			a.logCycleTotals(results)
 			if a.Notifier != nil {
 				if len(failedAlbums) > 0 || failed > 0 {
 					description := fmt.Sprintf("%d added, %d skipped, %d failed.", added, skipped, failed)
@@ -604,7 +629,7 @@ func (a *App) Run(ctx context.Context) error {
 			nextEarliest := nowCompleted.Add(24 * time.Hour)
 			for _, ac := range due {
 				nextRun[ac.ScheduleKey()] = nowCompleted.Add(albumInterval(ac))
-				a.Logger.Info("Scheduled next sync", "album", redact.AlbumLabel(ac.AlbumName, ac.ScheduleKey()), "next_run", nextRun[ac.ScheduleKey()].Format("15:04:05"))
+				a.Logger.Info("Scheduled next sync", "account", a.accountLabel(ac), "album", redact.AlbumLabel(ac.AlbumName, ac.ScheduleKey()), "next_run", logfmt.Timestamp(nextRun[ac.ScheduleKey()]))
 			}
 			for _, nr := range nextRun {
 				if nr.Before(nextEarliest) {
@@ -722,6 +747,7 @@ func (a *App) prefetchAlbumAssets(ctx context.Context, albumId string, logger *s
 
 type albumRunResult struct {
 	Album   string
+	Account string // log label of the Immich account that imported the album
 	Added   int
 	Skipped int
 	Failed  int
@@ -736,7 +762,7 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, al
 	if ac.IsPrivate() {
 		return a.processPrivateAlbum(ctx, ac, albumCache)
 	}
-	logger := a.Logger.With("album_ref", redact.Ref(ac.URL))
+	logger := a.Logger.With("account", a.accountLabel(ac), "album_ref", redact.Ref(ac.URL))
 	logger.Info("Syncing Google Photos Album")
 
 	album, err := googlephotos.ScrapeAlbum(ctx, a.GPClient, ac.URL)
@@ -790,6 +816,7 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, al
 
 	// Create and start progress tracker
 	tracker := progress.New(albumTitle, total, cfg.Debug)
+	tracker.SetAccount(a.accountLabel(ac))
 	tracker.Start()
 
 	jobs := make(chan googlephotos.Photo, numWorkers*2)
@@ -801,7 +828,7 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, al
 		go func() {
 			defer wg.Done()
 			for p := range jobs {
-				id, uploaded, bytesDown, bytesUp, err := a.processItem(ctx, cfg, albumClient, p, albumTitle, ac.URL, existingFiles, globalAssets)
+				id, uploaded, bytesDown, bytesUp, err := a.processItem(ctx, logger, cfg, albumClient, p, albumTitle, ac.URL, existingFiles, globalAssets)
 				results <- processResult{ID: id, WasUploaded: uploaded, Error: err, BytesDownloaded: bytesDown, BytesUploaded: bytesUp}
 			}
 		}()
@@ -899,7 +926,7 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, al
 	return albumRunResult{Album: albumTitle, Added: added, Skipped: skipped, Failed: failed}
 }
 
-func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immich.Client, p googlephotos.Photo, albumTitle, albumURL string, albumAssets, globalAssets *immich.AssetIndex) (string, bool, int64, int64, error) {
+func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.Config, client *immich.Client, p googlephotos.Photo, albumTitle, albumURL string, albumAssets, globalAssets *immich.AssetIndex) (string, bool, int64, int64, error) {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
@@ -911,7 +938,7 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 	// Album-level dedup: the album is fetched fresh from Immich, so a hit here
 	// is authoritative even when the persistent state is stale.
 	if assetId, exists := findIndexedAsset(albumAssets, baseName, isVideoItem); exists {
-		a.Logger.Debug("Asset already in album (Immich album lookup)", "id", assetId, "filename", baseName)
+		logger.Debug("Asset already in album (Immich album lookup)", "id", assetId, "filename", baseName)
 		a.State.Set(baseName, assetId)
 		a.maybeQueueDescription(assetId, p, albumTitle, albumURL, globalAssets)
 		return "", false, 0, 0, nil
@@ -920,7 +947,7 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 	// Global dedup: assets uploaded by this tool, including compressed
 	// replacements whose filename carries a ".cmp" marker.
 	if assetId, exists := findIndexedAsset(globalAssets, baseName, isVideoItem); exists {
-		a.Logger.Debug("Asset exists in Immich (global search), adding to album", "id", assetId, "filename", baseName)
+		logger.Debug("Asset exists in Immich (global search), adding to album", "id", assetId, "filename", baseName)
 		a.State.Set(baseName, assetId)
 		a.maybeQueueDescription(assetId, p, albumTitle, albumURL, globalAssets)
 		return assetId, false, 0, 0, nil
@@ -932,33 +959,33 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 	stateAssetID, stateAction := a.resolveStateAsset(baseName, isVideoItem, globalAssets)
 	switch stateAction {
 	case stateUse:
-		a.Logger.Debug("Asset found in persistent dedup cache", "id", stateAssetID, "filename", baseName)
+		logger.Debug("Asset found in persistent dedup cache", "id", stateAssetID, "filename", baseName)
 		a.maybeQueueDescription(stateAssetID, p, albumTitle, albumURL, globalAssets)
 		return stateAssetID, false, 0, 0, nil
 	case stateSkip:
-		a.Logger.Debug("State asset no longer exists in Immich, skipping (dedupMode=safe)",
+		logger.Debug("State asset no longer exists in Immich, skipping (dedupMode=safe)",
 			"id", stateAssetID, "filename", baseName)
 		return "", false, 0, 0, nil
 	case stateReupload:
-		a.Logger.Info("State asset is missing from Immich, re-uploading (dedupMode=repair)",
+		logger.Info("State asset is missing from Immich, re-uploading (dedupMode=repair)",
 			"old_id", stateAssetID, "filename", baseName)
 	case stateReprocess:
-		a.Logger.Info("State asset has a different media type, re-processing",
+		logger.Info("State asset has a different media type, re-processing",
 			"old_id", stateAssetID, "filename", baseName, "is_video", isVideoItem)
 	}
 
-	a.Logger.Debug("Asset not found in dedup, will download",
+	logger.Debug("Asset not found in dedup, will download",
 		"baseName", baseName,
 		"gp_item_id", p.ID,
 	)
 
 	if cfg.StrictMetadata && p.TakenAt.IsZero() {
-		a.Logger.Warn("Skipping item with missing metadata date",
+		logger.Warn("Skipping item with missing metadata date",
 			"id", p.ID)
 		return "", false, 0, 0, nil
 	}
 
-	a.Logger.Debug("Downloading item", "id", safeId)
+	logger.Debug("Downloading item", "id", safeId)
 	media, err := googlephotos.DownloadItemMedia(ctx, a.GPClient, p)
 	if err != nil {
 		return "", false, 0, 0, fmt.Errorf("error downloading item: %w", err)
@@ -977,7 +1004,7 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 		downloadedIsVideo := media.Kind == "video"
 		stateType := globalAssets.Types[stateAssetID]
 		if (downloadedIsVideo && stateType == "VIDEO") || (!downloadedIsVideo && stateType == "IMAGE") {
-			a.Logger.Debug("Downloaded media matches existing state asset, skipping upload",
+			logger.Debug("Downloaded media matches existing state asset, skipping upload",
 				"id", stateAssetID, "filename", baseName)
 			a.maybeQueueDescription(stateAssetID, p, albumTitle, albumURL, globalAssets)
 			return stateAssetID, false, bytesDownloaded, 0, nil
@@ -985,13 +1012,13 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 	}
 
 	if isVideo && cfg.SkipVideos {
-		a.Logger.Debug("Skipping video item", "id", p.ID)
+		logger.Debug("Skipping video item", "id", p.ID)
 		return "", false, bytesDownloaded, 0, nil
 	}
 
 	filename := baseName + ext
 	if isVideo {
-		a.Logger.Debug("Classified item as video",
+		logger.Debug("Classified item as video",
 			"id", safeId,
 			"filename", filename,
 			"ext", ext,
@@ -1001,7 +1028,7 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 	description := buildDescription(p, albumTitle, albumURL)
 
 	if p.TakenAt.IsZero() {
-		a.Logger.Warn("Uploading item with missing metadata date (using current time)",
+		logger.Warn("Uploading item with missing metadata date (using current time)",
 			"id", safeId, "is_video", isVideo)
 	}
 
@@ -1020,12 +1047,12 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 				if sidecarExt != "" {
 					motionVideoExt = sidecarExt
 				}
-				a.Logger.Debug("Motion photo sidecar downloaded",
+				logger.Debug("Motion photo sidecar downloaded",
 					"id", safeId,
 					"video_size", len(videoData),
 				)
 			} else {
-				a.Logger.Debug("Motion XMP found but sidecar unavailable, stripping XMP flags",
+				logger.Debug("Motion XMP found but sidecar unavailable, stripping XMP flags",
 					"id", safeId,
 					"error", sidecarErr,
 				)
@@ -1041,14 +1068,14 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 			if media.VideoExt != "" {
 				motionVideoExt = media.VideoExt
 			}
-			a.Logger.Debug("Live photo sidecar downloaded",
+			logger.Debug("Live photo sidecar downloaded",
 				"id", safeId,
 				"video_size", len(videoData),
 			)
 		}
 
 		if isMotion {
-			a.Logger.Debug("Detected motion photo",
+			logger.Debug("Detected motion photo",
 				"id", safeId,
 				"image_size", len(imageData),
 				"video_size", len(videoData),
@@ -1059,9 +1086,9 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 			videoId, videoDup, videoErr := a.Client.UploadAssetWithVisibility(ctx,
 				videoData, videoFilename, p.TakenAt, "", "hidden")
 			if videoErr != nil {
-				a.Logger.Warn("Failed to upload motion video, uploading image as static photo", "error", videoErr)
+				logger.Warn("Failed to upload motion video, uploading image as static photo", "error", videoErr)
 			} else if videoDup {
-				a.Logger.Debug("Motion video deduplicated by Immich", "filename", videoFilename, "id", videoId)
+				logger.Debug("Motion video deduplicated by Immich", "filename", videoFilename, "id", videoId)
 			}
 
 			// Upload the image linked to the video
@@ -1085,10 +1112,10 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 			if videoId != "" && isDup {
 				if linkErr := a.Client.LinkLivePhotoToAsset(ctx, uploadedId, videoId); linkErr != nil {
 					if isPermissionError(linkErr) {
-						a.Logger.Warn("Immich API key is missing the asset.update permission; live-photo link was not applied",
+						logger.Warn("Immich API key is missing the asset.update permission; live-photo link was not applied",
 							"photo_id", uploadedId, "video_id", videoId, "error", linkErr)
 					} else {
-						a.Logger.Warn("Failed to link motion video to deduplicated photo", "photo_id", uploadedId, "video_id", videoId, "error", linkErr)
+						logger.Warn("Failed to link motion video to deduplicated photo", "photo_id", uploadedId, "video_id", videoId, "error", linkErr)
 					}
 				}
 			}
@@ -1100,10 +1127,10 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 			a.State.Set(baseName, uploadedId)
 			a.queueUploadDescription(uploadedId, description, isDup)
 			if isDup {
-				a.Logger.Debug("Motion photo deduplicated by Immich", "filename", filename, "id", uploadedId)
+				logger.Debug("Motion photo deduplicated by Immich", "filename", filename, "id", uploadedId)
 				return uploadedId, false, bytesDownloaded, bytesUploaded, nil
 			}
-			a.Logger.Debug("Uploaded motion photo", "filename", filename, "id", uploadedId)
+			logger.Debug("Uploaded motion photo", "filename", filename, "id", uploadedId)
 			return uploadedId, true, bytesDownloaded, bytesUploaded, nil
 		}
 
@@ -1124,11 +1151,11 @@ func (a *App) processItem(ctx context.Context, cfg *config.Config, client *immic
 	a.queueUploadDescription(uploadedId, description, isDup)
 
 	if isDup {
-		a.Logger.Debug("Asset deduplicated by Immich", "filename", filename, "id", uploadedId)
+		logger.Debug("Asset deduplicated by Immich", "filename", filename, "id", uploadedId)
 		return uploadedId, false, bytesDownloaded, bytesUploaded, nil
 	}
 
-	a.Logger.Debug("Uploaded item", "filename", filename, "id", uploadedId)
+	logger.Debug("Uploaded item", "filename", filename, "id", uploadedId)
 	return uploadedId, true, bytesDownloaded, bytesUploaded, nil
 }
 

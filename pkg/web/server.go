@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -142,10 +143,10 @@ func (s *Server) Start(addr string, sec Security) error {
 
 	srv := NewHTTPServer(addr, mux, sec)
 	if sec.AuthEnabled() {
-		fmt.Printf("Config Web UI running on http://%s (password protected)\n", addr)
+		log.Printf("Config Web UI running on http://%s (password protected)", addr)
 	} else {
-		fmt.Printf("Config Web UI running on http://%s\n", addr)
-		fmt.Println("WARNING: the Web UI has no password. Set WEBUI_PASSWORD or WEBUI_PASSWORD_FILE, or bind it with LISTEN_ADDR.")
+		log.Printf("Config Web UI running on http://%s", addr)
+		log.Println("WARNING: the Web UI has no password. Set WEBUI_PASSWORD or WEBUI_PASSWORD_FILE, or bind it with LISTEN_ADDR.")
 	}
 	return srv.ListenAndServe()
 }
@@ -424,7 +425,7 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := writeConfigFile(s.configPath, outBytes); err != nil {
-		fmt.Printf("Failed to write config file %s: %v\n", s.configPath, err)
+		log.Printf("Failed to write config file %s: %v", s.configPath, err)
 		http.Error(w, fmt.Sprintf("Failed to write config file: %v", err), http.StatusInternalServerError)
 		return
 	}

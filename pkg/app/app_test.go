@@ -635,3 +635,30 @@ func TestNewAndUpdateConfigRegisterSecrets(t *testing.T) {
 		t.Fatalf("UpdateConfig() did not register the rotated key: %q", got)
 	}
 }
+
+// TestUpdateConfigSwitchesDebugLoggingLive checks that the Debug logging
+// switch takes effect without restarting the app.
+func TestUpdateConfigSwitchesDebugLoggingLive(t *testing.T) {
+	app := newTestApp(t, "http://localhost:2283/api")
+	ctx := context.Background()
+	if app.Logger.Enabled(ctx, slog.LevelDebug) {
+		t.Fatal("debug logging is on although the config has debug=false")
+	}
+
+	on := *app.Config()
+	on.Debug = true
+	app.UpdateConfig(&on)
+	if !app.Logger.Enabled(ctx, slog.LevelDebug) {
+		t.Fatal("turning debug on did not enable debug logging")
+	}
+
+	off := on
+	off.Debug = false
+	app.UpdateConfig(&off)
+	if app.Logger.Enabled(ctx, slog.LevelDebug) {
+		t.Fatal("turning debug off did not disable debug logging")
+	}
+	if !app.Logger.Enabled(ctx, slog.LevelInfo) {
+		t.Fatal("info logging must stay on")
+	}
+}
