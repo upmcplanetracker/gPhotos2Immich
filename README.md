@@ -164,7 +164,19 @@ The preflight checks confirm that each account's key works and belongs to the ri
 
 Logs go to the container output (`podman logs -f <container>` or `journalctl --user -u <service>`) and to the **Logs** page in the Web UI. API keys, email addresses and album share keys are redacted (see `LOG_SECRETS`).
 
-**Normal logging (the default)** shows a few lines per album and sync: which album is syncing, how many photos it found, a `Sync finished added=… skipped=… failed=…` summary and the next scheduled run. Preflight results, warnings, errors and failed Web UI logins are always logged.
+Every line starts with the date, time and UTC offset of the container's time zone (set `TZ`, for example `TZ=America/New_York`). Album lines name the Immich account that imports the album, and each sync cycle ends with totals per account:
+
+```
+time=2026-12-02T11:40:45-05:00 msg="Syncing Google Photos Album" account="Eric Rickin" album_ref=5de6eafe
+time=2026-12-02T11:41:02-05:00 msg="Sync finished" account="Eric Rickin" album_ref=5de6eafe added=33 skipped=403 failed=0 total=436
+time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Eric Rickin" albums=2 albums_failed=0 added=35 skipped=413 failed=0
+time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Melissa Marks" albums=1 albums_failed=0 added=5 skipped=120 failed=0
+time=2026-12-02T11:41:30-05:00 msg="Sync cycle finished" accounts=2 albums=3 albums_failed=0 added=40 skipped=533 failed=0
+```
+
+`account` is the account's name from **Accounts & Users**. With no accounts configured it is the Immich user behind the main key.
+
+**Normal logging (the default)** shows a few lines per album and sync: which album is syncing, how many photos it found, a `Sync finished added=… skipped=… failed=…` summary, the per-account totals and the next scheduled run. Preflight results, warnings, errors and failed Web UI logins are always logged.
 
 **Debug logging** adds a line for every photo: `Asset already in album`, `Downloading item`, `Uploaded item`, dedup decisions and progress every 100 items. A 400-photo album then logs 400+ lines on every sync, even when nothing changed. Turn it on only while troubleshooting.
 

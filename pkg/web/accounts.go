@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -657,7 +657,7 @@ func (s *Server) handleResetAccounts(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			fmt.Printf("Could not remove credential file %s: %v\n", path, err)
+			log.Printf("Could not remove credential file %s: %v", path, err)
 		}
 	}
 

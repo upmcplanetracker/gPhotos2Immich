@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/config"
+	"warreth.dev/gphotos2immich/pkg/logfmt"
 	"warreth.dev/gphotos2immich/pkg/preflight"
 	"warreth.dev/gphotos2immich/pkg/progress"
 	"warreth.dev/gphotos2immich/pkg/redact"
@@ -139,8 +140,8 @@ func (a *App) skipBlockedAlbums(due []config.GooglePhotosConfig, nextRun map[str
 		if next.Before(earliest) {
 			earliest = next
 		}
-		a.Logger.Warn("Skipping album until its preflight check passes", "album", label, "reason", reason,
-			"next_run", next.Format("15:04:05"))
+		a.Logger.Warn("Skipping album until its preflight check passes", "account", a.accountLabel(ac), "album", label,
+			"reason", reason, "next_run", logfmt.Timestamp(next))
 		progress.AddEvent("warning", "album", "Skipped "+label, map[string]any{"reason": reason})
 	}
 	return runnable, earliest

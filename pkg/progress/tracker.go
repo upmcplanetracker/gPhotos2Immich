@@ -2,6 +2,7 @@ package progress
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ const (
 // Tracker tracks download/upload progress for an album
 type Tracker struct {
 	albumName       string
+	account         string
 	totalItems      int
 	processedItems  atomic.Int64
 	addedItems      atomic.Int64
@@ -117,6 +119,21 @@ func New(albumName string, totalItems int, debug bool) *Tracker {
 	return t
 }
 
+// SetAccount names the Immich account that imports the album. Progress lines
+// then start with "[account | album]". Call it before Start.
+func (t *Tracker) SetAccount(account string) {
+	t.account = account
+}
+
+// prefix returns the bracketed label that starts every progress line.
+func (t *Tracker) prefix() string {
+	album := truncateAlbumName(t.albumName, 20)
+	if t.account == "" {
+		return "[" + album + "]"
+	}
+	return "[" + truncateAlbumName(t.account, 20) + " | " + album + "]"
+}
+
 // RecordItem records a processed item with its transfer sizes
 func (t *Tracker) RecordItem(downloaded, uploaded int64, wasAdded bool, wasSkipped bool, wasFailed bool) {
 	t.processedItems.Add(1)
@@ -139,8 +156,8 @@ func (t *Tracker) Start() {
 		return
 	}
 	if !t.isTTY {
-		fmt.Printf("[%s] Processing %d items (progress updates every %d%%)\n",
-			truncateAlbumName(t.albumName, 20), t.totalItems, nonTTYPercentStep)
+		log.Printf("%s Processing %d items (progress updates every %d%%)",
+			t.prefix(), t.totalItems, nonTTYPercentStep)
 	}
 	go func() {
 		interval := ttyUpdateInterval
@@ -199,8 +216,8 @@ func (t *Tracker) printProgress() {
 	speed := t.formatSpeeds(elapsed)
 	eta := t.formatETA(processed, total, elapsed)
 
-	fmt.Printf("[%s] %s %3d%% │ %d/%d │ %s │ ETA: %s\n",
-		truncateAlbumName(t.albumName, 20),
+	log.Printf("%s %s %3d%% │ %d/%d │ %s │ ETA: %s",
+		t.prefix(),
 		bar,
 		percent,
 		processed,
@@ -222,8 +239,8 @@ func (t *Tracker) printFinal() {
 
 	bar := renderBar(processed, t.totalItems)
 
-	fmt.Printf("[%s] %s 100%% │ %d/%d │ +%d =%d ✗%d │ ↓ %s ↑ %s │ %s\n",
-		truncateAlbumName(t.albumName, 20),
+	log.Printf("%s %s 100%% │ %d/%d │ +%d =%d ✗%d │ ↓ %s ↑ %s │ %s",
+		t.prefix(),
 		bar,
 		processed,
 		t.totalItems,

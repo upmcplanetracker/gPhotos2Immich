@@ -16,6 +16,7 @@ import (
 	"warreth.dev/gphotos2immich/pkg/app"
 	"warreth.dev/gphotos2immich/pkg/config"
 	"warreth.dev/gphotos2immich/pkg/discovery"
+	"warreth.dev/gphotos2immich/pkg/logfmt"
 	"warreth.dev/gphotos2immich/pkg/preflight"
 	"warreth.dev/gphotos2immich/pkg/web"
 )
@@ -65,7 +66,10 @@ func main() {
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 	os.Stderr = w
-	log.SetOutput(w)
+	// Lines from the standard log package get the same timestamp as the app
+	// logger: date, time and UTC offset of the container's TZ.
+	log.SetFlags(0)
+	log.SetOutput(logfmt.PrefixWriter{W: w})
 
 	logDrained := make(chan struct{})
 	go func() {
@@ -204,7 +208,7 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		sig := <-sigCh
-		log.Printf("\nReceived %s, shutting down gracefully...\n", sig)
+		log.Printf("Received %s, shutting down gracefully...", sig)
 		cancelRoot()
 	}()
 
