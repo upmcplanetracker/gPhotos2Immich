@@ -172,6 +172,16 @@ go test ./...
 docker build -t gphotos2immich .
 ```
 
+### Releasing an image
+
+Merges to `master` don't build an image; pull requests only run vet and tests. To publish, push a version tag:
+
+```bash
+git tag v1.1.0 && git push origin v1.1.0
+```
+
+That builds `ghcr.io/upmcplanetracker/gphotos2immich` and tags it `1.1.0`, `latest` and the commit SHA. To rebuild without a new version, open **Actions → Build and publish Docker image (amd64) → Run workflow** on `master`, which updates `latest` and the SHA tag.
+
 ## License
 
 AGPL-3.0, same as upstream. See [LICENSE](LICENSE).
