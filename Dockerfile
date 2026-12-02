@@ -18,7 +18,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -trimpath -ldflags="-s -w -buildid=" -o /out/gphotos2immich .
 
 # The optional Immich -> Google Photos uploader. Pinned and checksum-verified.
-FROM alpine:3.22 AS gotohp
+FROM alpine:3.24 AS gotohp
 
 ARG GOTOHP_VERSION=v0.11.0
 ARG GOTOHP_SHA256=945021d5dbc36a96f53121eb4f907ace39d9457cea1b43107ed1986441b29030
@@ -27,7 +27,7 @@ RUN apk add --no-cache wget \
     && wget -q -O /gotohp-cli "https://github.com/xob0t/gotohp/releases/download/${GOTOHP_VERSION}/gotohp-cli_amd64" \
     && echo "${GOTOHP_SHA256}  /gotohp-cli" | sha256sum -c -
 
-FROM alpine:3.22
+FROM alpine:3.24
 
 LABEL org.opencontainers.image.title="gPhotos2Immich" \
       org.opencontainers.image.description="Google Photos album sync for Immich (hardened fork)" \
