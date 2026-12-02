@@ -1,14 +1,21 @@
 # Home Assistant configuration.yaml snippet for gPhotos2Immich integration.
 # Replace 'serverip' with the hostname or IP address of your gPhotos2Immich instance.
+# If WEBUI_PASSWORD is set, uncomment the username/password lines and keep the
+# values in secrets.yaml.
 
 rest_command:
   immich_sync:
     url: "http://serverip:8080/api/sync"
     method: GET
+    # username: admin
+    # password: !secret gphotos2immich_password
 
 rest:
   - resource: "http://serverip:8080/api/status"
     scan_interval: 30
+    # authentication: basic
+    # username: admin
+    # password: !secret gphotos2immich_password
     sensor:
       - name: "Immich Sync Album"
         unique_id: immich_sync_album

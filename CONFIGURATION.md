@@ -8,6 +8,23 @@ If you don't use the Web UI, you can disable it entirely by setting the `DISABLE
 
 The `IMMICH_API_KEY` and `IMMICH_API_URL` environment variables override the corresponding `config.json` values at runtime. This is useful for key rotation: update the ENV var on your container and the next config read picks it up, even if a `config.json` with an older key exists. When neither ENV var is set, `config.json` is used unchanged. If neither the file nor the ENV vars provide credentials, the app waits for configuration via the Web UI (or exits if the Web UI is disabled).
 
+### Web UI and container hardening
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `8080` | Web UI port. |
+| `LISTEN_ADDR` | all interfaces | Address the Web UI binds to, e.g. `127.0.0.1` or a LAN IP. Combined with `PORT`. |
+| `WEBUI_PASSWORD` | none | Enables HTTP Basic authentication for every route except `GET /healthz`. Without it the Web UI is open and a warning is logged at startup. |
+| `WEBUI_PASSWORD_FILE` | none | Reads the password from a file (a Podman or Docker secret). Wins over `WEBUI_PASSWORD`. A trailing newline is ignored. |
+| `WEBUI_USER` | `admin` | Basic authentication user name. |
+| `DISABLE_WEBUI` | `false` | Set to `true` to run without the Web UI. |
+
+The Web UI always sends `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a Content Security Policy. It caps request bodies at 4 MiB and refuses state-changing requests (`POST`, `DELETE`) that a browser sends from another site. Scripts such as curl or Home Assistant, which send no browser headers, are not affected. Basic authentication covers them when a password is set: Home Assistant's `rest_command` takes `username`/`password`.
+
+`GET /healthz` answers `ok` without authentication. The image's `HEALTHCHECK` runs `gphotos2immich healthcheck`, which probes that endpoint on `LISTEN_ADDR`/`PORT` (`127.0.0.1` when listening on all interfaces) and passes when the Web UI is disabled.
+
+The image runs as UID/GID 1000 with no root entrypoint. It works with a read-only root filesystem, all capabilities dropped and `no-new-privileges`. Only `/app/data` and the bind-mounted `/app/config.json` need to be writable by UID 1000. When the config directory is read-only, the app rewrites `config.json` in place instead of through a temporary file.
+
 ### Log redaction
 
 Logs are redacted by default. Immich API keys, per-account API keys, Google email addresses, ntfy tokens and access-bearing URL parameters (such as the share key in a Google Photos album URL) are replaced with `[REDACTED]`. This covers both the terminal output and the Web UI's live log view, so logs can be shared without editing them first.
@@ -104,6 +121,11 @@ Settings in the Web UI save automatically as you change them. The top bar shows 
 | `updateExistingMetadata` | bool | `false` | Backfill the photographer/source-album description on assets that already exist in Immich. User-edited descriptions are left untouched. |
 | `uiMode` | string | `standard` | Interface mode: `simple`, `standard`, or `advanced`. It only changes which Web UI sections are shown. A config with `accounts` opens in `advanced` when `uiMode` is empty. |
 | `accounts` | array | `[]` | Immich user to Google account mappings. See [Accounts and routing](#accounts-and-routing). |
+| `albumDiscovery.enabled` | bool | `false` | Periodically add new Google Photos albums that have a share link. See [Album picker and auto-add](#album-picker-and-auto-add). |
+| `albumDiscovery.accountId` | string | default import account | Account whose Google library is watched. Its browser cookies are used. |
+| `albumDiscovery.interval` | string | `6h` | Time between scans. Values under `15m` are raised to `15m`. |
+| `albumDiscovery.syncInterval` | string | `12h` | `syncInterval` given to albums the scan adds. |
+| `albumDiscovery.addExisting` | bool | `false` | On the first scan, add every album that already has a share link instead of recording a baseline. |
 | `googleUpload.enabled` | bool | `false` | Master switch for the optional Immich → Google Photos direction. Each album also needs its own `uploadToGoogle` switch. |
 | `googleUpload.gotohpBinary` | string | `gotohp-cli` | Path to the pinned `gotohp-cli` binary. The Docker image ships `/app/gotohp-cli`. |
 | `googleUpload.gotohpConfig` | string | `./data/gotohp.config` | Private file where `gotohp-cli` stores the Google credential. Mode 0600. |
@@ -148,12 +170,14 @@ If you compress originals with a tool such as [immich-compressor](https://github
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `googlePhotos[].url` | string | none | Google Photos shared album link (required). |
+| `googlePhotos[].url` | string | none | Google Photos shared album link. Required unless `googleAlbumKey` is set. |
+| `googlePhotos[].googleAlbumKey` | string | none | Google album key, set by the album picker and auto-add. An entry with a key and no `url` is a **private album**, synced through the import account's browser session. |
+| `googlePhotos[].source` | string | empty | `picker`, `auto`, or empty for a pasted link. Informational. |
 | `googlePhotos[].albumName` | string | auto-detected | Optional override for the Immich album name. If omitted, the Google album title is used. |
 | `googlePhotos[].syncInterval` | string | `24h` | How often to re-check this album (e.g. `12h`, `60m`, `1h30m`). |
 | `googlePhotos[].immichAlbumId` | string | auto-matched | Existing Immich album id. The Web UI selects an exact title match automatically. Leave empty to create the album on the first import when the Google album has photos. |
 | `googlePhotos[].immichAccountId` | string | default import account | Advanced import owner. Use the account `id` or its Immich user UUID. Empty uses the default import account. |
-| `googlePhotos[].uploadToGoogle` | bool | `false` | Upload new assets from the linked Immich album back to this shared Google Photos album. |
+| `googlePhotos[].uploadToGoogle` | bool | `false` | Upload new assets from the linked Immich album back to this shared Google Photos album. Not available for private albums (no `url`). |
 | `googlePhotos[].upload.storageMode` | string | inherited | Per-album override for `quota` or `unlimited`. |
 | `googlePhotos[].upload.quality` | string | inherited | Per-album override for `original` or `saver`. |
 | `googlePhotos[].upload.skipLivePhotos` | bool | inherited | Per-album override for Live Photo handling. |
@@ -252,11 +276,30 @@ Each channel has its own event switches. If one channel fails, the other still s
 
 Everything is configured under **Notifications** in the Web UI. The Immich target list only offers accounts with a working Immich API key. ntfy settings and the access token are stored in `config.json`, so keep the data directory private.
 
+## Album picker and auto-add
+
+Both features read the album list of a Google account through its browser session, so the account needs a `cookies.txt` for `photos.google.com` under **Accounts & Users**.
+
+**Choose from Google Photos** on the Albums page lists every album in the chosen account, owned and shared, and marks the ones already in the sync list. Tick albums, pick a sync interval and press **Add**:
+
+- An album **with a share link** is added as a normal entry with that link. It syncs through the public scraper, exactly like a pasted link.
+- An album **without a share link** is added as a **private album** (`googleAlbumKey` and no `url`). It syncs on its interval through the browser session, the same importer as the Private albums tab, so originals are downloaded and items imported by either path are not imported twice. Private albums are import-only.
+- Imported photos belong to the chosen account's Immich user (`immichAccountId`).
+
+**Auto-add new albums** (Sync behavior, `albumDiscovery`) scans the watched account on an interval and adds albums that have a share link and are not in the sync list yet:
+
+- The first scan for an account records the albums that already exist and adds nothing, unless `addExisting` is on. Changing the watched account records a new baseline.
+- An album without a share link is not added. It is picked up once someone creates a link for it.
+- An album is remembered once it is added. Removing it from the sync list does not bring it back. The remembered albums live in `data/album-discovery.json`; delete that file to start over.
+- Additions are logged and shown on the Activity page. An expired browser session is logged as a warning and retried on the next scan.
+
+The settings page autosaves the whole album list. Albums added by the picker or the scan while the page is open are kept on the next save. A row with a Google album key is only removed when you delete it in the UI.
+
 ## Private album import (experimental)
 
 Private albums are the albums in your own Google Photos account. They use the browser cookies of the default import account: open **Accounts & Users**, edit that account, and add a `cookies.txt` for `photos.google.com` under **Browser cookies**. The file is stored at the account's `webCookiesFile` with mode 0600.
 
-Open **Private albums**, choose an album, pick an existing Immich album or create a new one, and press **Import**. The importer downloads the original files, skips items it already imported, and shows progress on the same page. It is manual only, has no schedule, and does not propagate deletions.
+Open **Private albums**, choose an album, pick an existing Immich album or create a new one, and press **Import**. The importer downloads the original files, skips items it already imported, and shows progress on the same page. It is manual and does not propagate deletions. For a schedule, add the album through **Albums → Choose from Google Photos** instead.
 
 Limitations: Live Photo motion is imported as the still only. If Google asks for a fresh browser session, export the cookies again and reconnect. The feature is experimental.
 
@@ -289,3 +332,6 @@ When the Web UI is enabled, the embedded server provides the following endpoints
 | `/api/google/private/import` | `POST` | Start importing one private album into Immich. |
 | `/api/google/private/status` | `GET` | Return the private import job status. |
 | `/api/google/private/cancel` | `POST` | Cancel the running private import. |
+| `/api/google/library/albums` | `GET` | List every album of an account for the album picker. Query `account=<id>` (empty: default import account) and `refresh=1` to bypass the 60-second cache. |
+| `/api/google/library/add` | `POST` | Add picked albums to the sync list. Body `{"account":"","keys":["<albumKey>"],"syncInterval":"12h"}`. |
+| `/healthz` | `GET` | Liveness check. Always unauthenticated; returns `ok`. |

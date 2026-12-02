@@ -96,13 +96,19 @@ type Server struct {
 	OnSyncTrigger  func()
 	SyncBack       *syncback.Service
 	PrivateImport  PrivateImportManager
+	// LibraryLister lists a Google account's albums for the album picker.
+	// Nil uses DefaultLibraryLister.
+	LibraryLister LibraryLister
+	library       libraryCache
 }
 
 func NewServer(configPath string) *Server {
 	return &Server{configPath: configPath}
 }
 
-func (s *Server) Start(port int) error {
+// Start serves the Web UI on addr (see ListenAddr) with the hardening in
+// security.go. It blocks until the server stops.
+func (s *Server) Start(addr string, sec Security) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/api/config", s.handleConfig)
@@ -129,14 +135,16 @@ func (s *Server) Start(port int) error {
 	mux.HandleFunc("/api/google/private/status", s.handlePrivateStatus)
 	mux.HandleFunc("/api/google/private/cancel", s.handlePrivateCancel)
 	mux.HandleFunc("/api/notifications/test", s.handleNotificationTest)
+	mux.HandleFunc("/api/google/library/albums", s.handleLibraryAlbums)
+	mux.HandleFunc("/api/google/library/add", s.handleLibraryAdd)
 
-	addr := fmt.Sprintf(":%d", port)
-	srv := &http.Server{
-		Addr:    addr,
-		Handler: mux,
+	srv := NewHTTPServer(addr, mux, sec)
+	if sec.AuthEnabled() {
+		fmt.Printf("Config Web UI running on http://%s (password protected)\n", addr)
+	} else {
+		fmt.Printf("Config Web UI running on http://%s\n", addr)
+		fmt.Println("WARNING: the Web UI has no password. Set WEBUI_PASSWORD or WEBUI_PASSWORD_FILE, or bind it with LISTEN_ADDR.")
 	}
-
-	fmt.Printf("Config Web UI running on http://localhost%s\n", addr)
 	return srv.ListenAndServe()
 }
 
@@ -303,6 +311,13 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	var raw map[string]json.RawMessage
 	_ = json.Unmarshal(body, &raw)
+	var removedAlbumKeys []string
+	if value, ok := raw["removedAlbumKeys"]; ok {
+		_ = json.Unmarshal(value, &removedAlbumKeys)
+	}
+
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
 
 	// Read existing to keep any extra fields intact
 	existingContent, _ := os.ReadFile(s.configPath)
@@ -345,7 +360,11 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	// Merge so fields the UI does not expose (binary and credential paths,
 	// retries, auto-update) are preserved.
 	existingMap["googleUpload"] = mergeGoogleUpload(existingMap["googleUpload"], newCfg.GoogleUpload)
-	existingMap["googlePhotos"] = newCfg.GooglePhotos
+	existingMap["googlePhotos"] = mergeAlbumList(existingCfg.GooglePhotos, newCfg.GooglePhotos, removedAlbumKeys)
+	// Album discovery has its own card; an omitted block keeps the stored one.
+	if _, ok := raw["albumDiscovery"]; ok {
+		existingMap["albumDiscovery"] = newCfg.AlbumDiscovery
+	}
 
 	// Accounts are edited on their own API, so an omitted list keeps the one on
 	// disk instead of erasing every mapping.
@@ -440,9 +459,14 @@ func writeConfigFile(path string, data []byte) error {
 		mode = info.Mode().Perm()
 	}
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	tmp, err := createTemp(dir, ".config-*.tmp")
 	if err != nil {
-		return err
+		// A read-only root filesystem with a bind-mounted config.json allows
+		// writing the file itself but not creating a sibling temp file.
+		if writeErr := writeFileInPlace(path, data, mode); writeErr != nil {
+			return fmt.Errorf("create temp config: %v; write in place: %w", err, writeErr)
+		}
+		return nil
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
@@ -471,7 +495,10 @@ func writeConfigFile(path string, data []byte) error {
 	return nil
 }
 
-var renameFile = os.Rename
+var (
+	renameFile = os.Rename
+	createTemp = os.CreateTemp
+)
 
 func writeFileInPlace(path string, data []byte, mode os.FileMode) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)

@@ -308,6 +308,8 @@ func (s *Server) handlePrimaryProfile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) writePrimaryProfile(apiURL, apiKey string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
 
 	existingContent, err := os.ReadFile(s.configPath)
 	if err != nil {
@@ -379,6 +381,8 @@ func accountIDFromRequest(r *http.Request) (string, error) {
 func (s *Server) persistAccounts(accounts []config.AccountMapping) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
 
 	existingContent, _ := os.ReadFile(s.configPath)
 	var existingMap map[string]interface{}
@@ -470,6 +474,8 @@ func (s *Server) handleSetupAccount(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
 
 	existingContent, err := os.ReadFile(s.configPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -576,6 +582,8 @@ func (s *Server) handleResetAccounts(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
 
 	existingContent, err := os.ReadFile(s.configPath)
 	if err != nil && !os.IsNotExist(err) {

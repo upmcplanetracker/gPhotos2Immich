@@ -455,8 +455,8 @@ func (a *App) Run(ctx context.Context) error {
 	intervals := make(map[string]string, len(cfg.GooglePhotos))
 	nowStart := time.Now()
 	for _, ac := range cfg.GooglePhotos {
-		nextRun[ac.URL] = nowStart
-		intervals[ac.URL] = ac.SyncInterval
+		nextRun[ac.ScheduleKey()] = nowStart
+		intervals[ac.ScheduleKey()] = ac.SyncInterval
 	}
 	progress.SetScheduleTimes(time.Time{}, nowStart)
 
@@ -477,16 +477,16 @@ func (a *App) Run(ctx context.Context) error {
 		// albums run immediately; removed albums stop being scheduled.
 		current := make(map[string]bool, len(cfg.GooglePhotos))
 		for _, ac := range cfg.GooglePhotos {
-			current[ac.URL] = true
-			if _, ok := nextRun[ac.URL]; !ok {
-				nextRun[ac.URL] = time.Now()
+			current[ac.ScheduleKey()] = true
+			if _, ok := nextRun[ac.ScheduleKey()]; !ok {
+				nextRun[ac.ScheduleKey()] = time.Now()
 			}
-			if previous, ok := intervals[ac.URL]; ok && previous != ac.SyncInterval {
+			if previous, ok := intervals[ac.ScheduleKey()]; ok && previous != ac.SyncInterval {
 				// The interval changed while the app was running. Run the album
 				// now and apply the new interval from this completion.
-				nextRun[ac.URL] = time.Now()
+				nextRun[ac.ScheduleKey()] = time.Now()
 			}
-			intervals[ac.URL] = ac.SyncInterval
+			intervals[ac.ScheduleKey()] = ac.SyncInterval
 		}
 		for url := range nextRun {
 			if !current[url] {
@@ -505,10 +505,10 @@ func (a *App) Run(ctx context.Context) error {
 		earliest := time.Now().Add(24 * time.Hour)
 
 		for _, ac := range cfg.GooglePhotos {
-			if !time.Now().Before(nextRun[ac.URL]) {
+			if !time.Now().Before(nextRun[ac.ScheduleKey()]) {
 				due = append(due, ac)
-			} else if nextRun[ac.URL].Before(earliest) {
-				earliest = nextRun[ac.URL]
+			} else if nextRun[ac.ScheduleKey()].Before(earliest) {
+				earliest = nextRun[ac.ScheduleKey()]
 			}
 		}
 
@@ -590,8 +590,8 @@ func (a *App) Run(ctx context.Context) error {
 				if err != nil || interval == 0 {
 					interval = 24 * time.Hour
 				}
-				nextRun[ac.URL] = nowCompleted.Add(interval)
-				a.Logger.Info("Scheduled next sync", "album", redact.AlbumLabel(ac.AlbumName, ac.URL), "next_run", nextRun[ac.URL].Format("15:04:05"))
+				nextRun[ac.ScheduleKey()] = nowCompleted.Add(interval)
+				a.Logger.Info("Scheduled next sync", "album", redact.AlbumLabel(ac.AlbumName, ac.ScheduleKey()), "next_run", nextRun[ac.ScheduleKey()].Format("15:04:05"))
 			}
 			for _, nr := range nextRun {
 				if nr.Before(nextEarliest) {
@@ -622,7 +622,7 @@ func (a *App) Run(ctx context.Context) error {
 			now := time.Now()
 			if latest := a.Config(); latest != nil {
 				for _, ac := range latest.GooglePhotos {
-					nextRun[ac.URL] = now
+					nextRun[ac.ScheduleKey()] = now
 				}
 			}
 		case <-time.After(waitDuration):
@@ -719,6 +719,9 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, al
 	cfg := a.Config()
 	if cfg == nil {
 		cfg = &config.Config{}
+	}
+	if ac.IsPrivate() {
+		return a.processPrivateAlbum(ctx, ac, albumCache)
 	}
 	logger := a.Logger.With("album_ref", redact.Ref(ac.URL))
 	logger.Info("Syncing Google Photos Album")

@@ -3,19 +3,63 @@ package main
 import (
 	"context"
 	"log"
+	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/app"
 	"warreth.dev/gphotos2immich/pkg/config"
+	"warreth.dev/gphotos2immich/pkg/discovery"
 	"warreth.dev/gphotos2immich/pkg/web"
 )
 
+// configPath is the configuration file, relative to the working directory.
+const configPath = "config.json"
+
+// webPort returns PORT, defaulting to 8080.
+func webPort() int {
+	if p, err := strconv.Atoi(strings.TrimSpace(os.Getenv("PORT"))); err == nil && p > 0 {
+		return p
+	}
+	return 8080
+}
+
+// healthcheck implements the "healthcheck" subcommand used by the container
+// HEALTHCHECK. It probes the unauthenticated /healthz endpoint on the address
+// the Web UI listens on. With the Web UI disabled there is nothing to probe,
+// so the check passes while the process is alive.
+func healthcheck() int {
+	if os.Getenv("DISABLE_WEBUI") == "true" {
+		return 0
+	}
+	host := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
+	switch host {
+	case "", "0.0.0.0", "::", "[::]":
+		host = "127.0.0.1"
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get("http://" + web.ListenAddr(host, webPort()) + web.HealthPath)
+	if err != nil {
+		return 1
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
+	}
+
 	// Redirect stdout and stderr to our log buffer
 	r, w, _ := os.Pipe()
 	os.Stdout = w
@@ -38,12 +82,7 @@ func main() {
 	log.Println(">> gPhotos2Immich <<")
 
 	disableWebUI := os.Getenv("DISABLE_WEBUI") == "true"
-	port := 8080
-	if portStr := os.Getenv("PORT"); portStr != "" {
-		if p, err := strconv.Atoi(portStr); err == nil {
-			port = p
-		}
-	}
+	port := webPort()
 
 	reloadCh := make(chan struct{}, 1)
 
@@ -54,31 +93,36 @@ func main() {
 
 	var webUI *web.Server
 
+	// applyConfig re-reads config.json and applies it to the running app, or
+	// asks the main loop to rebuild the app when a connection field changed.
+	// It is shared by the Web UI and album discovery.
+	applyConfig := func() {
+		cfg, err := config.ReadConfig(configPath)
+		if err != nil || cfg.Validate() != nil {
+			// Invalid or unreadable configuration cannot be applied live;
+			// the startup path reports it and waits for the next update.
+			log.Println("Configuration updated, but it is not valid yet.")
+			return
+		}
+		currentAppMu.RLock()
+		appl := currentApp
+		currentAppMu.RUnlock()
+		if appl != nil && !app.NeedsRestart(appl.Config(), cfg) {
+			appl.UpdateConfig(cfg)
+			log.Println("Configuration applied live.")
+			return
+		}
+		log.Println("Configuration updated.")
+		select {
+		case reloadCh <- struct{}{}:
+		default:
+		}
+	}
+
 	if !disableWebUI {
 		// Start web UI in the background
-		webUI = web.NewServer("config.json")
-		webUI.OnConfigChange = func() {
-			cfg, err := config.ReadConfig("config.json")
-			if err != nil || cfg.Validate() != nil {
-				// Invalid or unreadable configuration cannot be applied live;
-				// the startup path reports it and waits for the next update.
-				log.Println("Configuration updated via web UI, but it is not valid yet.")
-				return
-			}
-			currentAppMu.RLock()
-			appl := currentApp
-			currentAppMu.RUnlock()
-			if appl != nil && !app.NeedsRestart(appl.Config(), cfg) {
-				appl.UpdateConfig(cfg)
-				log.Println("Configuration applied live.")
-				return
-			}
-			log.Println("Configuration updated via web UI.")
-			select {
-			case reloadCh <- struct{}{}:
-			default:
-			}
-		}
+		webUI = web.NewServer(configPath)
+		webUI.OnConfigChange = applyConfig
 		webUI.OnSyncTrigger = func() {
 			currentAppMu.RLock()
 			appl := currentApp
@@ -100,8 +144,13 @@ func main() {
 			}
 		}
 
+		security, err := web.SecurityFromEnv()
+		if err != nil {
+			log.Fatalf("Web UI security: %v", err)
+		}
+		addr := web.ListenAddr(os.Getenv("LISTEN_ADDR"), port)
 		go func() {
-			if err := webUI.Start(port); err != nil {
+			if err := webUI.Start(addr, security); err != nil {
 				log.Printf("Web server error: %v\n", err)
 			}
 		}()
@@ -122,8 +171,29 @@ func main() {
 		cancelRoot()
 	}()
 
+	// Album discovery runs for the life of the process and reads the live
+	// configuration of whichever app instance is current. It is idle while
+	// albumDiscovery.enabled is false.
+	albumDiscovery := &discovery.Service{
+		Config: func() *config.Config {
+			currentAppMu.RLock()
+			defer currentAppMu.RUnlock()
+			if currentApp == nil {
+				return nil
+			}
+			return currentApp.Config()
+		},
+		List: web.DefaultLibraryLister,
+		Persist: func(albums []config.GooglePhotosConfig) ([]config.GooglePhotosConfig, error) {
+			return web.AddAlbumsToConfig(configPath, albums)
+		},
+		OnAdded: applyConfig,
+		Logger:  slog.Default(),
+	}
+	go albumDiscovery.Run(rootCtx)
+
 	for {
-		cfg, err := config.ReadConfig("config.json")
+		cfg, err := config.ReadConfig(configPath)
 		if err != nil || cfg.Validate() != nil {
 			if err != nil {
 				log.Printf("Warning: %v\n", err)
