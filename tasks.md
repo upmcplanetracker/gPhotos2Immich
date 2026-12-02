@@ -22,3 +22,8 @@
 - [ ] Scheduled private album import end to end.
 - [ ] Discovery: baseline on first scan, then a new shared-link album gets added.
 - [ ] Quadlet with `ReadOnly=true`, `DropCapability=ALL`, password secret, `HealthCmd`.
+
+## Fix: fatal startup errors never reached the container log
+
+- [x] `main.go`: replace `log.Fatalf` with `fatalf`, which closes the log pipe and waits for the reader to drain before `os.Exit(1)`. Before this, a fatal error (for example an unreadable `WEBUI_PASSWORD_FILE`) exited with an empty container log.
+- [x] `main_test.go`: child-process test that runs `main` with a missing password file and checks the message is printed and the exit status is 1.

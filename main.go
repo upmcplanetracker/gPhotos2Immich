@@ -66,7 +66,9 @@ func main() {
 	os.Stderr = w
 	log.SetOutput(w)
 
+	logDrained := make(chan struct{})
 	go func() {
+		defer close(logDrained)
 		buf := make([]byte, 1024)
 		for {
 			n, err := r.Read(buf)
@@ -78,6 +80,20 @@ func main() {
 			}
 		}
 	}()
+
+	// fatalf logs a message and exits with status 1. Unlike log.Fatalf it
+	// first closes the log pipe and waits for the reader to forward what is
+	// left, so the reason for the exit reaches the container log instead of
+	// being lost in the pipe when the process ends.
+	fatalf := func(format string, args ...any) {
+		log.Printf(format, args...)
+		_ = w.Close()
+		select {
+		case <-logDrained:
+		case <-time.After(2 * time.Second):
+		}
+		os.Exit(1)
+	}
 
 	log.Println(">> gPhotos2Immich <<")
 
@@ -146,7 +162,7 @@ func main() {
 
 		security, err := web.SecurityFromEnv()
 		if err != nil {
-			log.Fatalf("Web UI security: %v", err)
+			fatalf("Web UI security: %v", err)
 		}
 		addr := web.ListenAddr(os.Getenv("LISTEN_ADDR"), port)
 		go func() {
@@ -211,7 +227,7 @@ func main() {
 					return
 				}
 			} else {
-				log.Fatalf("Invalid configuration and Web UI is disabled. Exiting.")
+				fatalf("Invalid configuration and Web UI is disabled. Exiting.")
 			}
 		}
 
@@ -227,7 +243,7 @@ func main() {
 					return
 				}
 			} else {
-				log.Fatalf("Failed to initialize and Web UI is disabled. Exiting.")
+				fatalf("Failed to initialize and Web UI is disabled. Exiting.")
 			}
 		}
 
@@ -274,7 +290,7 @@ func main() {
 						return
 					}
 				} else {
-					log.Fatalf("Fatal sync error with Web UI disabled. Exiting.")
+					fatalf("Fatal sync error with Web UI disabled. Exiting.")
 				}
 			} else {
 				log.Println("Sync completed.")
