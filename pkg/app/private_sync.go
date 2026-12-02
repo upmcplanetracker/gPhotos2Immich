@@ -1,0 +1,100 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"warreth.dev/gphotos2immich/pkg/config"
+	"warreth.dev/gphotos2immich/pkg/gphotosweb"
+	"warreth.dev/gphotos2immich/pkg/immich"
+	"warreth.dev/gphotos2immich/pkg/privateimport"
+	"warreth.dev/gphotos2immich/pkg/progress"
+	"warreth.dev/gphotos2immich/pkg/redact"
+)
+
+// webSourceFor returns the Google Photos web client for a cookies file. It is
+// a package-level hook so tests can replace it.
+var webSourceFor = func(cookiesPath string) privateimport.WebSource {
+	return gphotosweb.NewClient(cookiesPath)
+}
+
+// processPrivateAlbum imports a scheduled private album (one without a share
+// link) through the browser session of the album's import account. It reuses
+// the private import service, so originals are downloaded and items already
+// imported by either the schedule or the Private albums tab are skipped.
+func (a *App) processPrivateAlbum(ctx context.Context, ac config.GooglePhotosConfig, albumCache []immich.Album) albumRunResult {
+	cfg := a.Config()
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	title := strings.TrimSpace(ac.AlbumName)
+	if title == "" {
+		title = redact.AlbumLabel("", ac.ScheduleKey())
+	}
+	logger := a.Logger.With("album_ref", redact.Ref(ac.ScheduleKey()))
+	logger.Info("Syncing private Google Photos album", "title", title)
+
+	albumClient := a.immichClientFor(ac)
+	albumID := strings.TrimSpace(ac.ImmichAlbumID)
+	if albumID == "" {
+		// Match an existing Immich album by name; Import creates one if none
+		// matches, exactly like the Private albums tab.
+		for _, album := range albumCache {
+			if strings.EqualFold(strings.TrimSpace(album.AlbumName), title) {
+				albumID = album.Id
+				break
+			}
+		}
+	}
+
+	dataDir := cfg.DataDir
+	if dataDir == "" {
+		dataDir = "./data"
+	}
+	service := &privateimport.Service{
+		Web:         webSourceFor(cfg.WebCookiesFileFor(ac.ImmichAccountID)),
+		Immich:      albumClient,
+		State:       a.State,
+		Logger:      logger,
+		StagingRoot: filepath.Join(dataDir, "private-staging"),
+	}
+	return runPrivateImport(ctx, service, privateimport.Request{
+		AlbumKey:        ac.GoogleAlbumKey,
+		AlbumTitle:      title,
+		ImmichAlbumID:   albumID,
+		ImmichAlbumName: title,
+	})
+}
+
+// runPrivateImport runs one private import and mirrors its progress onto the
+// Activity page with the same calls the public album path uses.
+func runPrivateImport(ctx context.Context, service *privateimport.Service, req privateimport.Request) albumRunResult {
+	title := req.AlbumTitle
+	started := false
+	var last privateimport.Summary
+	summary, err := service.Import(ctx, req, func(update privateimport.Summary) {
+		if !started && update.Total > 0 {
+			progress.StartAlbum(title, update.Total)
+			started = true
+		}
+		for i := last.Imported; i < update.Imported; i++ {
+			progress.RecordImport(title, true, false, false)
+		}
+		for i := last.Skipped; i < update.Skipped; i++ {
+			progress.RecordImport(title, false, true, false)
+		}
+		for i := last.Failed; i < update.Failed; i++ {
+			progress.RecordImport(title, false, false, true)
+		}
+		last = update
+	})
+	if err != nil {
+		err = fmt.Errorf("private album import: %w", err)
+		progress.FailAlbum(title, err)
+		return albumRunResult{Album: title, Added: summary.Imported, Skipped: summary.Skipped, Failed: summary.Failed, Err: err}
+	}
+	progress.FinishAlbum(title, summary.Imported, summary.Skipped, summary.Failed)
+	return albumRunResult{Album: title, Added: summary.Imported, Skipped: summary.Skipped, Failed: summary.Failed}
+}

@@ -1,18 +1,26 @@
 services:
   gphotos2immich:
-    build: .
+    image: ghcr.io/upmcplanetracker/gphotos2immich:latest
+    # build: .
     container_name: gphotos2immich
-    network_mode: "host"
-    # Entrypoint automatically drops privileges to the 'app' user (UID 1000)
-    # and fixes ownership of mounted files/directories at startup
+    # The image runs as UID/GID 1000. Make ./config.json and ./data writable by
+    # that user (chown 1000:1000 config.json data) before the first start.
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]
+    ports:
+      - "127.0.0.1:8080:8080" # publish on localhost only; put a reverse proxy in front
     environment:
       - TZ=UTC
-      - PORT=8080 # Port for the Web UI
-      - DISABLE_WEBUI=false # Set to true to fully disable the Web UI
-      # - LOG_SECRETS=show # Keep secrets in logs (redacted by default)
-      # - IMMICH_API_KEY=your-key # Overrides config.json when set
-      # - IMMICH_API_URL=http://immich-server:2283/api # Overrides config.json when set
+      - PORT=8080
+      # - LISTEN_ADDR=0.0.0.0           # inside the container; restrict with the ports mapping above
+      # - WEBUI_PASSWORD_FILE=/run/secrets/webui_password
+      # - WEBUI_USER=admin
+      # - DISABLE_WEBUI=false
+      # - LOG_SECRETS=show
     volumes:
-      - ./config.json:/app/config.json # Mount the config file (create it with your settings)
-      - ./data:/app/data # Persistent dedup state (survives container restarts)
+      - ./config.json:/app/config.json
+      - ./data:/app/data
     restart: unless-stopped

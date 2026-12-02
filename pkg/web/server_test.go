@@ -117,6 +117,24 @@ func TestWriteConfigFileFallsBackWhenRenameIsBusy(t *testing.T) {
 	}
 }
 
+func TestWriteConfigFileFallsBackWhenTempFileFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte("{}"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	old := createTemp
+	createTemp = func(string, string) (*os.File, error) { return nil, syscall.EROFS }
+	t.Cleanup(func() { createTemp = old })
+
+	if err := writeConfigFile(path, []byte(`{"a":1}`)); err != nil {
+		t.Fatalf("read-only rootfs fallback failed: %v", err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != `{"a":1}` {
+		t.Fatalf("content = %s", got)
+	}
+}
+
 func TestTestConnection(t *testing.T) {
 	immichServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/users/me" {
@@ -143,6 +161,9 @@ func TestTestConnection(t *testing.T) {
 }
 
 func TestSaveConfigPermissionError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
 	// Create read-only directory
 	tmpDir := t.TempDir()
 	roDir := filepath.Join(tmpDir, "ro")

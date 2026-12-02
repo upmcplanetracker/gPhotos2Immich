@@ -732,6 +732,14 @@
         }
 
         .private-album-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+        .picker-list { max-height: 50vh; overflow: auto; }
+        .picker-album { cursor: pointer; justify-content: flex-start; }
+        .picker-album input { margin: 0; flex: none; }
+        .picker-album .private-album-meta .pill { margin-left: 6px; }
+        .picker-album.disabled { opacity: .55; cursor: default; }
+        /* Source badges share the row under the inputs with the detection result. */
+        .album-source { grid-column: 1 / 4; grid-row: 2; margin-top: -4px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        body:not([data-ui-mode="advanced"]) .album-row-private .album-backup { display: none; }
         .private-album-meta { margin-top: 2px; font-size: 12px; color: var(--text-muted); }
 
         @media (max-width: 720px) {
@@ -1725,6 +1733,43 @@
                                 <span class="switch"><input type="checkbox" id="skipVideos"><span class="switch-track"></span></span>
                             </label>
                         </div>
+
+                        <div class="card mode-standard-only" id="discoveryCard">
+                            <div class="card-header">
+                                <div><h3>Auto-add new albums</h3><p>Watch a Google account and add new albums that have a share link to the sync list.</p></div>
+                            </div>
+                            <label class="toggle">
+                                <div class="toggle-text">
+                                    <div class="toggle-title">Add new albums automatically</div>
+                                    <div class="toggle-desc">Needs browser cookies for the watched account. The first scan records the albums that already exist; only albums created after that are added. An album you remove is never added again.</div>
+                                </div>
+                                <span class="switch"><input type="checkbox" id="discoveryEnabled"><span class="switch-track"></span></span>
+                            </label>
+                            <div class="field-grid" style="margin-top:12px">
+                                <div class="field">
+                                    <label for="discoveryAccount">Watch this account</label>
+                                    <select class="input" id="discoveryAccount">
+                                        <option value="">Default import account</option>
+                                    </select>
+                                </div>
+                                <div class="field">
+                                    <label for="discoveryInterval">Check every</label>
+                                    <input class="input" type="text" id="discoveryInterval" placeholder="6h">
+                                    <div class="hint">At least 15m.</div>
+                                </div>
+                                <div class="field">
+                                    <label for="discoverySyncInterval">Sync interval for added albums</label>
+                                    <input class="input" type="text" id="discoverySyncInterval" placeholder="12h">
+                                </div>
+                            </div>
+                            <label class="toggle">
+                                <div class="toggle-text">
+                                    <div class="toggle-title">Also add existing albums on the first scan</div>
+                                    <div class="toggle-desc">Adds every album that already has a share link instead of recording a baseline.</div>
+                                </div>
+                                <span class="switch"><input type="checkbox" id="discoveryAddExisting"><span class="switch-track"></span></span>
+                            </label>
+                        </div>
                     </section>
 
                     <section id="section-dedup" class="section">
@@ -1774,17 +1819,20 @@
                     <section id="section-albums" class="section">
                         <div class="section-header">
                             <h2>Albums</h2>
-                            <p>Public Google Photos shared albums to keep in sync.</p>
+                            <p>Google Photos albums to keep in sync. Pick them from your Google account or paste a share link.</p>
                         </div>
 
                         <div class="card">
                             <div class="card-header">
-                                <div><h3>Shared albums</h3><p>Only links that work in an incognito window can be synced.</p></div>
+                                <div><h3>Synced albums</h3><p>Albums with a share link sync through the link. Albums without one sync through the account's browser session.</p></div>
                                 <span class="pill pill-muted" id="albumCountPill">0 albums</span>
                             </div>
                             <div id="albumList" class="album-list"></div>
-                            <div id="albumEmpty" class="empty-state">No albums yet. Add your first shared album below.</div>
-                            <button class="btn btn-secondary" type="button" onclick="addAlbumRowAndSave()" style="margin-top:12px"><svg class="icon"><use href="#icon-plus"/></svg>Add album</button>
+                            <div id="albumEmpty" class="empty-state">No albums yet. Choose albums from Google Photos or paste a share link.</div>
+                            <div class="button-row" style="margin-top:12px">
+                                <button class="btn btn-primary" type="button" onclick="openAlbumPicker()"><svg class="icon"><use href="#icon-albums"/></svg>Choose from Google Photos</button>
+                                <button class="btn btn-secondary" type="button" onclick="addAlbumRowAndSave()"><svg class="icon"><use href="#icon-plus"/></svg>Paste a share link</button>
+                            </div>
                         </div>
                     </section>
 
@@ -1948,7 +1996,7 @@
 
                             <div class="note" style="margin-top:16px">
                                 <svg viewBox="0 0 24 24"><path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-                                <div><strong>Experimental import.</strong> Photos and videos are downloaded as originals. Live Photo motion is imported as the still only. Deletions are not propagated, and there is no schedule.</div>
+                                <div><strong>Experimental import.</strong> Photos and videos are downloaded as originals. Live Photo motion is imported as the still only. Deletions are not propagated. For a schedule, add the album under <strong>Albums → Choose from Google Photos</strong>.</div>
                             </div>
                         </div>
                     </section>
@@ -2313,6 +2361,41 @@
         </div>
     </div>
 
+    <div class="modal-overlay" id="albumPicker" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="albumPickerTitle">
+            <div class="modal-header">
+                <div>
+                    <h2 id="albumPickerTitle">Choose albums</h2>
+                    <p>Albums in the Google account's browser session. Albums without a share link are synced as private albums.</p>
+                </div>
+                <button class="btn btn-ghost btn-sm" type="button" onclick="closeAlbumPicker()">Close</button>
+            </div>
+            <div class="field-grid">
+                <div class="field">
+                    <label for="pickerAccount">Google account</label>
+                    <select class="input" id="pickerAccount" onchange="loadPickerAlbums(false)"></select>
+                    <div class="hint">Imported photos belong to this account's Immich user.</div>
+                </div>
+                <div class="field">
+                    <label for="pickerInterval">Sync interval</label>
+                    <input class="input" type="text" id="pickerInterval" value="12h">
+                </div>
+            </div>
+            <div class="field">
+                <label for="pickerSearch">Search</label>
+                <input class="input" type="search" id="pickerSearch" placeholder="Filter by title" oninput="renderPickerAlbums()">
+            </div>
+            <div id="pickerLoading" class="empty-state" style="display:none">Loading albums...</div>
+            <div id="pickerError" class="test-result danger" role="status" aria-live="polite"></div>
+            <div id="pickerList" class="private-album-list picker-list"></div>
+            <div class="button-row" style="margin-top:16px">
+                <button class="btn btn-primary" type="button" id="pickerAddBtn" onclick="addPickedAlbums()" disabled>Add albums</button>
+                <button class="btn btn-secondary" type="button" onclick="loadPickerAlbums(true)">Refresh</button>
+                <button class="btn btn-ghost" type="button" onclick="closeAlbumPicker()">Cancel</button>
+            </div>
+        </div>
+    </div>
+
     <div class="modal-overlay" id="accountWizard" hidden>
         <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="accountWizardTitle">
             <div class="modal-header">
@@ -2471,7 +2554,11 @@
             privateLoaded: false,
             privateRunning: false,
             ntfyToken: '',
-            ntfyReplace: false
+            ntfyReplace: false,
+            removedAlbumKeys: [],
+            discoveryAccount: '',
+            pickerAlbums: [],
+            pickerSelected: new Set()
         };
 
         const accountCreds = { immichKey: false, oauth: false, cookies: false };
@@ -2723,13 +2810,29 @@
             label.textContent = (option && option.textContent) || 'Default import account';
         }
 
+        function albumSourceBadges(gp) {
+            const badges = [];
+            if (gp.source === 'picker') badges.push('<span class="pill pill-muted">Picked from Google Photos</span>');
+            if (gp.source === 'auto') badges.push('<span class="pill pill-muted">Added automatically</span>');
+            if (!gp.url && gp.googleAlbumKey) badges.push('<span class="pill pill-muted">Private: synced through the browser session</span>');
+            return badges.length ? `<div class="album-source">${badges.join('')}</div>` : '';
+        }
+
         function addAlbumRow(gp = {}) {
             const row = document.createElement('div');
             row.className = 'album-row';
+            const isPrivate = !gp.url && !!gp.googleAlbumKey;
+            if (gp.googleAlbumKey) row.dataset.albumKey = gp.googleAlbumKey;
+            if (gp.source) row.dataset.source = gp.source;
+            if (isPrivate) {
+                row.classList.add('album-row-private');
+                row.dataset.private = '1';
+                row.dataset.googleTitle = gp.albumName || '';
+            }
             row.innerHTML = `
                 <div class="field">
-                    <label>Shared album URL</label>
-                    <input class="input" data-field="url" type="text" placeholder="https://photos.app.goo.gl/..." value="${escapeHtml(gp.url || '')}">
+                    <label>${isPrivate ? 'Google Photos album' : 'Shared album URL'}</label>
+                    <input class="input" data-field="url" type="text" placeholder="${isPrivate ? 'Private album (no share link)' : 'https://photos.app.goo.gl/...'}" value="${escapeHtml(gp.url || '')}"${isPrivate ? ' disabled' : ''}>
                 </div>
                 <div class="field">
                     <label title="Defaults to the Google Photos album title.">Immich album name (optional)</label>
@@ -2746,6 +2849,7 @@
                     </select>
                 </div>
                 <div class="album-detect" data-role="detect" role="status" aria-live="polite"></div>
+                ${albumSourceBadges(gp)}
                 <button class="btn btn-ghost btn-sm album-remove" type="button" title="Remove album" aria-label="Remove album"><svg class="icon"><use href="#icon-trash"/></svg></button>
                 <div class="album-backup mode-standard-only">
                     <label class="toggle" style="padding:0;border:0">
@@ -2783,7 +2887,15 @@
             const urlInput = row.querySelector('[data-field="url"]');
             const nameInput = row.querySelector('[data-field="albumName"]');
 
+            if (isPrivate) {
+                // Private albums are import-only; the upload direction needs a share link.
+                toggle.checked = false;
+                const toggleLabel = toggle.closest('label.toggle');
+                if (toggleLabel) toggleLabel.style.display = 'none';
+                qsa('.album-backup > .hint, .album-backup-actions', row).forEach(node => { node.style.display = 'none'; });
+            }
             row.querySelector('.album-remove').addEventListener('click', () => {
+                if (row.dataset.albumKey) state.removedAlbumKeys.push(row.dataset.albumKey);
                 row.remove();
                 updateAlbumCount();
                 updateOverviewStats();
@@ -2950,6 +3062,9 @@
             }
             if (exact) {
                 setAlbumDetectStatus(row, `Matched ${exact.name} (${exact.items || 0} items)`, 'success');
+            } else if (row.dataset.googleItems === undefined) {
+                // Picked or private albums are not verified through the share link.
+                setAlbumDetectStatus(row, 'A new Immich album will be created on the first import.');
             } else if (Number(row.dataset.googleItems || 0) === 0) {
                 setAlbumDetectStatus(row, 'This album has no photos yet. The Immich album will be created on the first import.');
             } else {
@@ -3019,6 +3134,11 @@
         async function detectAlbumRow(row, options = {}) {
             const input = row.querySelector('[data-field="url"]');
             if (!input || !row.isConnected) return;
+            if (row.dataset.private === '1') {
+                // Private albums have no link to verify; the title came from the picker.
+                refreshAlbumTarget(row);
+                return;
+            }
             const url = input.value.trim();
             if (!url) {
                 delete row.dataset.detectedUrl;
@@ -4186,6 +4306,7 @@
             renderAccountsPage();
             renderRoutingPreview();
             populateAlbumAccountSelects();
+            populateGoogleSessionSelect($('discoveryAccount'), state.discoveryAccount || $('discoveryAccount').value);
             populateNotificationAccountSelect((state.config && state.config.notifications && state.config.notifications.immichAccountId) || '');
             updateBackgroundBanner();
         }
@@ -4938,6 +5059,14 @@
                 updateNotificationPill();
                 updateNtfyPill();
 
+                const discovery = config.albumDiscovery || {};
+                $('discoveryEnabled').checked = !!discovery.enabled;
+                $('discoveryInterval').value = discovery.interval || '';
+                $('discoverySyncInterval').value = discovery.syncInterval || '';
+                $('discoveryAddExisting').checked = !!discovery.addExisting;
+                state.discoveryAccount = discovery.accountId || '';
+
+                state.removedAlbumKeys = [];
                 $('albumList').innerHTML = '';
                 (config.googlePhotos || []).forEach(gp => addAlbumRow(gp));
                 updateAlbumCount();
@@ -4976,6 +5105,144 @@
             }
         }
 
+        // Accounts that can list their Google library: the default import
+        // account plus every account with saved browser cookies.
+        function populateGoogleSessionSelect(select, selected) {
+            if (!select) return;
+            const current = selected !== undefined ? selected : select.value;
+            const fallback = defaultImportAccount();
+            const fallbackName = fallback ? accountDisplayName(fallback) : '';
+            const accounts = (state.accounts || []).filter(account =>
+                (account.cookiesSaved || account.webSessionOk) && (!fallback || account.id !== fallback.id));
+            let html = `<option value="">Default import account${fallbackName ? ' (' + escapeHtml(fallbackName) + ')' : ''}</option>`;
+            for (const account of accounts) {
+                html += `<option value="${escapeHtml(account.id)}">${escapeHtml(accountDisplayName(account))}</option>`;
+            }
+            select.innerHTML = html;
+            if (current && !accounts.some(account => account.id === current)) {
+                const option = document.createElement('option');
+                option.value = current;
+                option.textContent = current + ' (no browser session)';
+                select.appendChild(option);
+            }
+            select.value = current || '';
+        }
+
+        function openAlbumPicker() {
+            populateGoogleSessionSelect($('pickerAccount'), $('pickerAccount').value || '');
+            $('pickerSearch').value = '';
+            $('albumPicker').hidden = false;
+            loadPickerAlbums(false);
+        }
+
+        function closeAlbumPicker() {
+            $('albumPicker').hidden = true;
+        }
+
+        async function loadPickerAlbums(refresh) {
+            const account = $('pickerAccount').value;
+            state.pickerAlbums = [];
+            state.pickerSelected = new Set();
+            $('pickerList').innerHTML = '';
+            $('pickerError').textContent = '';
+            $('pickerLoading').style.display = 'block';
+            updatePickerButton();
+            try {
+                const params = new URLSearchParams({ account });
+                if (refresh) params.set('refresh', '1');
+                const res = await fetch('/api/google/library/albums?' + params.toString(), { cache: 'no-store' });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || 'Could not load albums');
+                state.pickerAlbums = data.albums || [];
+                renderPickerAlbums();
+            } catch (err) {
+                $('pickerError').textContent = err.message + ' Add or refresh browser cookies for this account under Accounts & Users.';
+            } finally {
+                $('pickerLoading').style.display = 'none';
+            }
+        }
+
+        function renderPickerAlbums() {
+            const list = $('pickerList');
+            list.innerHTML = '';
+            const filter = normalizeAlbumTitle($('pickerSearch').value);
+            const albums = (state.pickerAlbums || []).filter(album =>
+                !filter || normalizeAlbumTitle(album.title).includes(filter));
+            if (!albums.length) {
+                list.innerHTML = `<div class="empty-state">${(state.pickerAlbums || []).length ? 'No albums match the search.' : 'No albums found in this Google account.'}</div>`;
+                return;
+            }
+            for (const album of albums) {
+                const row = document.createElement('label');
+                row.className = 'private-album picker-album' + (album.inSyncList ? ' disabled' : '');
+                const box = document.createElement('input');
+                box.type = 'checkbox';
+                box.disabled = !!album.inSyncList;
+                box.checked = album.inSyncList || state.pickerSelected.has(album.key);
+                box.addEventListener('change', () => {
+                    if (box.checked) state.pickerSelected.add(album.key);
+                    else state.pickerSelected.delete(album.key);
+                    updatePickerButton();
+                });
+                const info = document.createElement('div');
+                const title = document.createElement('div');
+                title.className = 'private-album-title';
+                title.textContent = album.title || album.key;
+                const meta = document.createElement('div');
+                meta.className = 'private-album-meta';
+                const count = album.count || 0;
+                const tags = [];
+                if (album.inSyncList) tags.push('<span class="pill pill-muted">Already synced</span>');
+                tags.push(album.private
+                    ? '<span class="pill pill-muted">Private</span>'
+                    : '<span class="pill pill-muted">Share link</span>');
+                if (album.shared) tags.push('<span class="pill pill-muted">Shared</span>');
+                meta.innerHTML = `${count} ${count === 1 ? 'item' : 'items'}${tags.join('')}`;
+                info.append(title, meta);
+                row.append(box, info);
+                list.appendChild(row);
+            }
+        }
+
+        function updatePickerButton() {
+            const count = state.pickerSelected ? state.pickerSelected.size : 0;
+            const button = $('pickerAddBtn');
+            button.disabled = count === 0;
+            button.textContent = count ? `Add ${count} ${count === 1 ? 'album' : 'albums'}` : 'Add albums';
+        }
+
+        async function addPickedAlbums() {
+            const keys = [...(state.pickerSelected || [])];
+            if (!keys.length) return;
+            const button = $('pickerAddBtn');
+            button.disabled = true;
+            $('pickerError').textContent = '';
+            try {
+                // Save pending edits first so the reload below does not lose them.
+                await saveConfig({ quiet: true });
+                const res = await fetch('/api/google/library/add', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        account: $('pickerAccount').value,
+                        keys,
+                        syncInterval: $('pickerInterval').value.trim() || '12h'
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || 'Could not add albums');
+                (data.albums || []).forEach(gp => addAlbumRow(gp));
+                updateAlbumCount();
+                updateOverviewStats();
+                updateGettingStarted();
+                closeAlbumPicker();
+                showToast(data.added === 1 ? 'Added 1 album' : `Added ${data.added || 0} albums`);
+            } catch (err) {
+                $('pickerError').textContent = err.message;
+                updatePickerButton();
+            }
+        }
+
         function configPayload() {
             const mode = qs('input[name="dedupMode"]:checked')?.value || 'safe';
             const typedToken = $('ntfyToken').value.trim();
@@ -5010,8 +5277,18 @@
                     syncInterval: row.querySelector('[data-field="syncInterval"]').value.trim(),
                     immichAlbumId: row.querySelector('[data-field="immichAlbumId"]').value,
                     immichAccountId: row.querySelector('[data-field="immichAccountId"]')?.value || '',
-                    uploadToGoogle: row.querySelector('[data-field="uploadToGoogle"]').checked
-                })).filter(gp => gp.url),
+                    uploadToGoogle: row.dataset.private === '1' ? false : row.querySelector('[data-field="uploadToGoogle"]').checked,
+                    googleAlbumKey: row.dataset.albumKey || '',
+                    source: row.dataset.source || ''
+                })).filter(gp => gp.url || gp.googleAlbumKey),
+                removedAlbumKeys: [...state.removedAlbumKeys],
+                albumDiscovery: {
+                    enabled: $('discoveryEnabled').checked,
+                    accountId: $('discoveryAccount').value,
+                    interval: $('discoveryInterval').value.trim(),
+                    syncInterval: $('discoverySyncInterval').value.trim(),
+                    addExisting: $('discoveryAddExisting').checked
+                },
                 googleUpload: {
                     enabled: $('googleUploadEnabled').checked,
                     storageMode: $('googleStorageMode').value,
@@ -5077,6 +5354,10 @@
                     }
                     throw new Error(message || 'Failed to save');
                 }
+                // The server has dropped these rows; keys removed while the
+                // request was in flight stay queued for the next save.
+                state.removedAlbumKeys = state.removedAlbumKeys.filter(key => !config.removedAlbumKeys.includes(key));
+                delete config.removedAlbumKeys;
                 const previousAccounts = state.config && state.config.accounts;
                 state.config = config;
                 if (previousAccounts) state.config.accounts = previousAccounts;
@@ -5695,6 +5976,11 @@
 
         document.addEventListener('keydown', event => {
             if (event.key !== 'Escape') return;
+            if (!$('albumPicker').hidden) {
+                event.preventDefault();
+                closeAlbumPicker();
+                return;
+            }
             if (!$('accountAddWizard').hidden) {
                 event.preventDefault();
                 closeAccountAddWizard();

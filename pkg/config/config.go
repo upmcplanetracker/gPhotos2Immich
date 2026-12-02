@@ -20,6 +20,96 @@ type GooglePhotosConfig struct {
 	// Immich. It may be an account ID or an Immich user ID. Empty means the
 	// primary apiKey is used.
 	ImmichAccountID string `json:"immichAccountId,omitempty"`
+	// GoogleAlbumKey is the Google Photos album key, set when the album was
+	// chosen in the album picker or added by album discovery. An entry with a
+	// key and no URL is a private album, imported through the signed-in
+	// browser session of the import account.
+	GoogleAlbumKey string `json:"googleAlbumKey,omitempty"`
+	// Source records how the entry was added: "picker", "auto" (album
+	// discovery) or empty for a manually pasted share link.
+	Source string `json:"source,omitempty"`
+}
+
+// Album entry sources.
+const (
+	AlbumSourcePicker = "picker"
+	AlbumSourceAuto   = "auto"
+)
+
+// IsPrivate reports whether the entry is a private album without a share link.
+func (gp GooglePhotosConfig) IsPrivate() bool {
+	return strings.TrimSpace(gp.URL) == "" && strings.TrimSpace(gp.GoogleAlbumKey) != ""
+}
+
+// ScheduleKey identifies the entry in the sync schedule: the share URL, or
+// "private:<key>" for a private album.
+func (gp GooglePhotosConfig) ScheduleKey() string {
+	if url := strings.TrimSpace(gp.URL); url != "" {
+		return url
+	}
+	if key := strings.TrimSpace(gp.GoogleAlbumKey); key != "" {
+		return "private:" + key
+	}
+	return ""
+}
+
+// AlbumListContains reports whether list already holds album, matched by the
+// Google album key or by the schedule key (share URL).
+func AlbumListContains(list []GooglePhotosConfig, album GooglePhotosConfig) bool {
+	key := strings.TrimSpace(album.GoogleAlbumKey)
+	schedule := album.ScheduleKey()
+	for _, existing := range list {
+		if key != "" && strings.EqualFold(strings.TrimSpace(existing.GoogleAlbumKey), key) {
+			return true
+		}
+		if schedule != "" && existing.ScheduleKey() == schedule {
+			return true
+		}
+	}
+	return false
+}
+
+// AlbumDiscoveryConfig controls the optional scan that adds new Google Photos
+// albums with a share link to the sync list.
+type AlbumDiscoveryConfig struct {
+	Enabled bool `json:"enabled"`
+	// AccountID names the account whose Google library is scanned. Empty means
+	// the default import account.
+	AccountID string `json:"accountId,omitempty"`
+	// Interval between scans, e.g. "6h". Defaults to 6h.
+	Interval string `json:"interval,omitempty"`
+	// SyncInterval is given to albums added by the scan. Defaults to 12h.
+	SyncInterval string `json:"syncInterval,omitempty"`
+	// AddExisting adds every album that already has a share link on the first
+	// scan. When false, the first scan only records a baseline.
+	AddExisting bool `json:"addExisting,omitempty"`
+}
+
+const (
+	defaultDiscoveryInterval     = 6 * time.Hour
+	defaultDiscoverySyncInterval = "12h"
+	minDiscoveryInterval         = 15 * time.Minute
+)
+
+// EffectiveInterval returns the scan interval, defaulting to 6h and never
+// shorter than 15 minutes so Google is not polled aggressively.
+func (d AlbumDiscoveryConfig) EffectiveInterval() time.Duration {
+	interval, err := time.ParseDuration(strings.TrimSpace(d.Interval))
+	if err != nil || interval <= 0 {
+		return defaultDiscoveryInterval
+	}
+	if interval < minDiscoveryInterval {
+		return minDiscoveryInterval
+	}
+	return interval
+}
+
+// EffectiveSyncInterval returns the sync interval for added albums.
+func (d AlbumDiscoveryConfig) EffectiveSyncInterval() string {
+	if value := strings.TrimSpace(d.SyncInterval); value != "" {
+		return value
+	}
+	return defaultDiscoverySyncInterval
 }
 
 // GoogleUploadOverrides lets one album override the global upload defaults.
@@ -140,6 +230,7 @@ type Config struct {
 	// when an Immich owner has no mapping. It replaces the legacy isDefault
 	// flag, which is kept in sync for the upload code.
 	DefaultGoogleAccount string               `json:"defaultGoogleAccount,omitempty"`
+	AlbumDiscovery       AlbumDiscoveryConfig `json:"albumDiscovery"`
 	GooglePhotos         []GooglePhotosConfig `json:"googlePhotos"`
 }
 
@@ -263,6 +354,36 @@ func (c *Config) EffectiveWebCookiesFile() string {
 		}
 	}
 	return "./data/gphotos-web-cookies.txt"
+}
+
+// WebCookiesFileFor returns the browser-session cookies of one account. An
+// empty id, or the id of the default import account, resolves to the same file
+// as EffectiveWebCookiesFile so the private-albums tab and the picker agree.
+func (c *Config) WebCookiesFileFor(accountID string) string {
+	accountID = strings.TrimSpace(accountID)
+	if c == nil || accountID == "" {
+		return c.EffectiveWebCookiesFile()
+	}
+	if acc, ok := c.defaultImportAccount(); ok && accountMatchesID(acc, accountID) {
+		return c.EffectiveWebCookiesFile()
+	}
+	if acc, ok := c.FindAccount(accountID); ok {
+		return EffectiveAccountCookiesFile(acc)
+	}
+	return c.EffectiveWebCookiesFile()
+}
+
+// FindAccount returns the account named by its id or Immich user id.
+func (c *Config) FindAccount(id string) (AccountMapping, bool) {
+	if c == nil {
+		return AccountMapping{}, false
+	}
+	for _, acc := range c.Accounts {
+		if accountMatchesID(acc, id) {
+			return acc, true
+		}
+	}
+	return AccountMapping{}, false
 }
 
 // accountMatchesID reports whether wanted names acc by its stable id or by its
@@ -601,6 +722,10 @@ func ReadConfig(path string) (*Config, error) {
 	config.GoogleUpload.StorageMode = strings.TrimSpace(config.GoogleUpload.StorageMode)
 	config.GoogleUpload.Quality = strings.TrimSpace(config.GoogleUpload.Quality)
 
+	config.AlbumDiscovery.AccountID = strings.TrimSpace(config.AlbumDiscovery.AccountID)
+	config.AlbumDiscovery.Interval = strings.TrimSpace(config.AlbumDiscovery.Interval)
+	config.AlbumDiscovery.SyncInterval = strings.TrimSpace(config.AlbumDiscovery.SyncInterval)
+
 	config.Notifications.ImmichAccountID = strings.TrimSpace(config.Notifications.ImmichAccountID)
 	config.Notifications.Ntfy.URL = strings.TrimSpace(config.Notifications.Ntfy.URL)
 	config.Notifications.Ntfy.Topic = strings.TrimSpace(config.Notifications.Ntfy.Topic)
@@ -640,6 +765,8 @@ func ReadConfig(path string) (*Config, error) {
 		config.GooglePhotos[i].AlbumName = strings.TrimSpace(config.GooglePhotos[i].AlbumName)
 		config.GooglePhotos[i].SyncInterval = strings.TrimSpace(config.GooglePhotos[i].SyncInterval)
 		config.GooglePhotos[i].ImmichAccountID = strings.TrimSpace(config.GooglePhotos[i].ImmichAccountID)
+		config.GooglePhotos[i].GoogleAlbumKey = strings.TrimSpace(config.GooglePhotos[i].GoogleAlbumKey)
+		config.GooglePhotos[i].Source = strings.ToLower(strings.TrimSpace(config.GooglePhotos[i].Source))
 		if config.GooglePhotos[i].Upload != nil {
 			config.GooglePhotos[i].Upload.StorageMode = strings.TrimSpace(config.GooglePhotos[i].Upload.StorageMode)
 			config.GooglePhotos[i].Upload.Quality = strings.TrimSpace(config.GooglePhotos[i].Upload.Quality)
@@ -707,9 +834,20 @@ func (c *Config) ValidateSettings() error {
 	if c.GoogleUpload.MaxRetries < 0 {
 		return fmt.Errorf("googleUpload.maxRetries must be non-negative")
 	}
+	if err := c.AlbumDiscovery.validate(); err != nil {
+		return err
+	}
 	for i, gp := range c.GooglePhotos {
-		if gp.URL == "" {
+		if strings.TrimSpace(gp.URL) == "" && strings.TrimSpace(gp.GoogleAlbumKey) == "" {
 			return fmt.Errorf("googlePhotos[%d].url is required", i)
+		}
+		if gp.IsPrivate() && gp.UploadToGoogle {
+			return fmt.Errorf("googlePhotos[%d].uploadToGoogle needs a share link; private albums are import-only", i)
+		}
+		switch strings.ToLower(strings.TrimSpace(gp.Source)) {
+		case "", AlbumSourcePicker, AlbumSourceAuto:
+		default:
+			return fmt.Errorf("googlePhotos[%d].source must be %q, %q or empty", i, AlbumSourcePicker, AlbumSourceAuto)
 		}
 		if gp.SyncInterval != "" {
 			if _, err := time.ParseDuration(gp.SyncInterval); err != nil {
@@ -726,6 +864,21 @@ func (c *Config) ValidateSettings() error {
 			if err := validateQuality(fmt.Sprintf("googlePhotos[%d].upload.quality", i), gp.Upload.Quality); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// validate checks the album discovery durations. Empty values use defaults.
+func (d AlbumDiscoveryConfig) validate() error {
+	if value := strings.TrimSpace(d.Interval); value != "" {
+		if interval, err := time.ParseDuration(value); err != nil || interval <= 0 {
+			return fmt.Errorf("albumDiscovery.interval %q is invalid", value)
+		}
+	}
+	if value := strings.TrimSpace(d.SyncInterval); value != "" {
+		if interval, err := time.ParseDuration(value); err != nil || interval <= 0 {
+			return fmt.Errorf("albumDiscovery.syncInterval %q is invalid", value)
 		}
 	}
 	return nil
