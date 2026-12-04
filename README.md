@@ -17,6 +17,7 @@ Syncs Google Photos albums into [Immich](https://immich.app) on a schedule. It c
   - Runs as UID 1000 with no root entrypoint, works with a read-only root filesystem and all capabilities dropped, and has a built-in health check.
 - **Preflight checks.** At startup, after config changes and from a dashboard button, the app checks every Immich key (and that it belongs to the right user), key permissions, each Google browser session, every shared album link and ntfy. A failed check skips only the albums that depend on it.
 - **amd64-only image** at `ghcr.io/upmcplanetracker/gphotos2immich`. CI is trimmed to the Docker build plus Dependabot.
+  There is no arm64 image because the bundled Immich → Google Photos uploader, [gotohp](https://github.com/xob0t/gotohp), only publishes a Linux amd64 binary. An arm64 image would mean building gotohp from source, and I have no arm64 hardware to test it. If you run arm64 and are willing to test, open an issue.
 
 ## Quick start
 
