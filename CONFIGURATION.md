@@ -298,6 +298,20 @@ Immich assigns every imported asset to the owner of the API key that calls `POST
 
 In the other direction, the uploader reads each asset's `ownerId` and looks up the linked mapping. Photos owned by your sister upload with her Google account, and photos you own upload with yours. Set `googleUpload.strictAccountMatching` to skip owners without a mapping. When it is off, unmapped owners fall back to the default Google account.
 
+## Importing for several people
+
+One gPhotos2Immich instance can import for several people on the same Immich server.
+
+**One Web UI login for everyone.** The Web UI has a single login (`WEBUI_USER` / the password secret). It is the admin console for the whole instance: whoever logs in sees and manages every account, Immich API key and Google session. It has no per-person logins, so give the login only to whoever runs the instance. The other people never need it; they just see the photos in their own Immich.
+
+**Accounts.** Each person gets an account under **Accounts & Users** with their Immich user and **their own Immich API key**, created in Immich under *Account Settings → API Keys* while logged in as that person. Immich makes whoever owns the API key the owner of each upload, so the key decides whose library a photo lands in. One account is the *default import account*. Its key is the main connection, and it owns every album that doesn't say otherwise.
+
+**Which album goes to whom.** Every album in the sync list has one **Import owner** (`immichAccountId`). The control shows on each album when the Web UI is in Advanced mode. The album is imported with that account's key into that person's library. If it's left empty, the album goes to the default import account. Private albums also use that account's Google browser session.
+
+**One album, two people.** An album has exactly one import owner, so don't list the same share link twice to import it for two people. Import it once, then share it inside Immich: open the album in Immich and add the other user under **Share** (or use Immich partner sharing). Both people see the same photos, which are stored once.
+
+The preflight checks confirm that each account's key works and belongs to the right Immich user. If one person's key breaks, only that person's albums are skipped.
+
 ## Notifications
 
 Notifications are optional. Two independent channels are available:
