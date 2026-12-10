@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"warreth.dev/gphotos2immich/pkg/fsutil"
 )
 
 // State is the persistent record of what was uploaded to Google Photos.
@@ -16,6 +18,9 @@ type State struct {
 	mu   sync.Mutex
 	path string
 	data stateData
+	// saveBlocked is set when the existing file could not be read; saving
+	// would replace history that was never loaded.
+	saveBlocked error
 }
 
 type stateData struct {
@@ -86,6 +91,22 @@ func (s *State) Load() error {
 	if data.Albums == nil {
 		data.Albums = make(map[string]*AlbumState)
 	}
+	// Hand-edited or damaged files can hold null entries; every accessor
+	// dereferences them, so drop them here instead of panicking later.
+	for id, album := range data.Albums {
+		if album == nil {
+			delete(data.Albums, id)
+			continue
+		}
+		if album.Assets == nil {
+			album.Assets = make(map[string]*AssetState)
+		}
+		for assetID, asset := range album.Assets {
+			if asset == nil {
+				delete(album.Assets, assetID)
+			}
+		}
+	}
 	if data.Version < stateVersion {
 		for _, album := range data.Albums {
 			for _, asset := range album.Assets {
@@ -100,26 +121,76 @@ func (s *State) Load() error {
 	return nil
 }
 
-// Save writes the state atomically.
+// Save writes the state atomically and flushes it to disk.
 func (s *State) Save() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(s.path), 0755); err != nil {
-		return fmt.Errorf("create upload state directory: %w", err)
+	if s.saveBlocked != nil {
+		return s.saveBlocked
 	}
 	content, err := json.MarshalIndent(s.data, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal upload state: %w", err)
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, content, 0644); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path, content, 0644); err != nil {
 		return fmt.Errorf("write upload state: %w", err)
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		return fmt.Errorf("replace upload state: %w", err)
-	}
 	return nil
+}
+
+// LoadOrQuarantine loads the state file. A file that exists but cannot be
+// parsed is renamed to "<file>.corrupt-<time>" so the next Save cannot destroy
+// it, and the state starts empty. The quarantine path is returned ("" when
+// nothing moved). A file that cannot be read at all blocks Save.
+func (s *State) LoadOrQuarantine() (string, error) {
+	if _, err := os.ReadFile(s.path); err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		err = fmt.Errorf("read upload state: %w", err)
+		s.mu.Lock()
+		s.saveBlocked = fmt.Errorf("not saving upload state: the existing file could not be read (%v)", err)
+		s.mu.Unlock()
+		return "", err
+	}
+	err := s.Load()
+	if err == nil {
+		return "", nil
+	}
+	moved, qErr := fsutil.Quarantine(s.path)
+	if qErr != nil {
+		return "", fmt.Errorf("%v; %w", err, qErr)
+	}
+	return moved, err
+}
+
+var (
+	registryMu sync.Mutex
+	registry   = map[string]*State{}
+)
+
+// SharedState returns the process-wide upload state for path, loading it on
+// first use. App rebuilds share the instance, so a run that is still finishing
+// in a replaced app and the new app never overwrite each other's entries. The
+// second result is the quarantine path of a corrupt file, or "".
+func SharedState(path string) (*State, string, error) {
+	key := path
+	if abs, err := filepath.Abs(path); err == nil {
+		key = abs
+	}
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	if s, ok := registry[key]; ok {
+		return s, "", nil
+	}
+	s := NewState(path)
+	moved, err := s.LoadOrQuarantine()
+	if err != nil && moved == "" {
+		return s, "", err
+	}
+	registry[key] = s
+	return s, moved, err
 }
 
 // Album returns the state for one album, creating it if needed.
@@ -233,6 +304,9 @@ func (s *State) AlbumSummary(albumID string) (uploaded, skipped, failed int) {
 		return 0, 0, 0
 	}
 	for _, asset := range album.Assets {
+		if asset == nil {
+			continue
+		}
 		switch asset.Status {
 		case "uploaded":
 			uploaded++

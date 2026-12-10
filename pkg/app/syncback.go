@@ -51,9 +51,16 @@ func NewSyncBack(cfg *config.Config, imported upload.ImportedAssetSource, logger
 	gpClient := googlephotos.NewClient(logger, cfg.EffectiveThreads())
 	immichClient := immich.NewClient(cfg.ApiURL, cfg.EffectiveApiKey(), cfg.EffectiveThreads())
 
-	uploadState := upload.NewState(filepath.Join(dataDir, "upload-state.json"))
-	if err := uploadState.Load(); err != nil {
-		logger.Warn("Could not load upload state", "error", err)
+	// Shared with any app instance this one replaces (see upload.SharedState).
+	uploadState, moved, err := upload.SharedState(filepath.Join(dataDir, "upload-state.json"))
+	if err != nil {
+		if moved != "" {
+			logger.Error("Upload state file was unreadable; it was moved aside and a fresh state is used",
+				"moved_to", moved, "error", err)
+		} else {
+			logger.Error("Upload state file could not be read; it is left untouched and uploads will not record progress until it can be read",
+				"error", err)
+		}
 	}
 
 	uploader := &upload.Service{

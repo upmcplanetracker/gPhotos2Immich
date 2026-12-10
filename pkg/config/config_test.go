@@ -99,6 +99,48 @@ func TestEnvFillsMissingFileValues(t *testing.T) {
 	}
 }
 
+// With accounts, the connection key comes from the default import account.
+// IMMICH_API_KEY must still win, as documented, instead of being replaced by
+// the stored account key.
+func TestEnvKeyOverridesDefaultImportAccount(t *testing.T) {
+	path := writeTestConfig(t, `{
+		"apiURL": "http://file-immich/api",
+		"accounts": [
+			{"id": "main", "immichUserId": "u1", "immichApiKey": "stored-key"},
+			{"id": "other", "immichUserId": "u2", "immichApiKey": "other-key"}
+		],
+		"defaultImportAccount": "main"
+	}`)
+	setEnv(t, "IMMICH_API_KEY", "rotated-key")
+
+	cfg, err := ReadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.EffectiveApiKey(); got != "rotated-key" {
+		t.Fatalf("EffectiveApiKey = %q, want the ENV key", got)
+	}
+	for _, acc := range cfg.Accounts {
+		if acc.ID == "other" && acc.ImmichAPIKey != "other-key" {
+			t.Fatalf("other accounts must keep their keys, got %q", acc.ImmichAPIKey)
+		}
+	}
+}
+
+// Without config.json the ENV-only config gets the same defaults as a file.
+func TestEnvOnlyConfigGetsDefaults(t *testing.T) {
+	setEnv(t, "IMMICH_API_KEY", "env-key")
+	setEnv(t, "IMMICH_API_URL", "http://env-immich/api")
+	cfg, err := ReadConfig(filepath.Join(t.TempDir(), "missing.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GoogleUpload.GotohpBinary == "" || cfg.GoogleUpload.WebCookiesFile == "" ||
+		cfg.Notifications.Ntfy.URL == "" || cfg.GoogleUpload.Threads < 1 {
+		t.Fatalf("defaults missing: %+v", cfg.GoogleUpload)
+	}
+}
+
 // No file and no ENV is a hard error that keeps the app waiting for config.
 func TestMissingFileAndEnvFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing.json")

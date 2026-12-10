@@ -20,11 +20,12 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"warreth.dev/gphotos2immich/pkg/fsutil"
 )
 
 const (
@@ -251,7 +252,8 @@ func firstJSONString(body []byte, key string) string {
 func (c *Client) ListAlbums(ctx context.Context) ([]Album, error) {
 	var albums []Album
 	var page any
-	for pageNum := 0; pageNum < 50; pageNum++ {
+	pageNum := 0
+	for ; pageNum < maxAlbumListPages; pageNum++ {
 		data, err := c.rpc(ctx, "Z5xsfc", []any{page, nil, nil, nil, 1, nil, nil, 100, []int{2}, 5})
 		if err != nil {
 			return nil, err
@@ -279,10 +281,26 @@ func (c *Client) ListAlbums(ctx context.Context) ([]Album, error) {
 		if err := json.Unmarshal(response[1], &next); err != nil || next == "" {
 			break
 		}
+		if next == page {
+			return nil, fmt.Errorf("album list repeats page token %q", next)
+		}
 		page = next
+	}
+	if pageNum == maxAlbumListPages {
+		// A truncated list is worse than none: album discovery would record
+		// a baseline without the missing albums and add them later.
+		return nil, fmt.Errorf("album list has more than %d pages; stopping instead of returning a partial list", maxAlbumListPages)
 	}
 	return albums, nil
 }
+
+// Page limits for the paginated web RPCs. They only guard against a server
+// that keeps returning page tokens; hitting one is an error, never a silently
+// shortened result.
+const (
+	maxAlbumListPages = 200
+	maxAlbumItemPages = 2000
+)
 
 // parseAlbum reads the parts of the Z5xsfc album record the UI needs. The
 // record is a sparse positional array whose trailing metadata lives in an
@@ -373,9 +391,13 @@ func (c *Client) AlbumMediaKeys(ctx context.Context, albumKey string) (map[strin
 	if albumKey == "" {
 		return nil, fmt.Errorf("album key is required")
 	}
+	// The result decides which uploads look deleted, and a missing key means
+	// a re-upload. Anything short of a complete, fully parsed listing is
+	// therefore an error, so the caller skips the check instead of uploading
+	// duplicates.
 	keys := make(map[string]bool)
 	var page any
-	for pageNum := 0; pageNum < 200; pageNum++ {
+	for pageNum := 0; pageNum < maxAlbumItemPages; pageNum++ {
 		data, err := c.rpc(ctx, "snAcKc", []any{albumKey, page, nil, nil})
 		if err != nil {
 			return nil, err
@@ -385,32 +407,41 @@ func (c *Client) AlbumMediaKeys(ctx context.Context, albumKey string) (map[strin
 			return nil, fmt.Errorf("parse album items: %w", err)
 		}
 		if len(response) < 2 {
-			break
+			return nil, fmt.Errorf("album items response has no item list (page %d)", pageNum+1)
 		}
 		var items []json.RawMessage
-		if err := json.Unmarshal(response[1], &items); err != nil {
-			return nil, fmt.Errorf("parse album item list: %w", err)
+		if string(response[1]) != "null" {
+			if err := json.Unmarshal(response[1], &items); err != nil {
+				return nil, fmt.Errorf("parse album item list: %w", err)
+			}
 		}
 		for _, raw := range items {
 			var item []json.RawMessage
 			if err := json.Unmarshal(raw, &item); err != nil || len(item) == 0 {
-				continue
+				return nil, fmt.Errorf("album item on page %d could not be parsed", pageNum+1)
 			}
 			var key string
-			if err := json.Unmarshal(item[0], &key); err == nil && key != "" {
-				keys[key] = true
+			if err := json.Unmarshal(item[0], &key); err != nil || key == "" {
+				return nil, fmt.Errorf("album item on page %d has no media key", pageNum+1)
 			}
+			keys[key] = true
 		}
 		if len(response) < 3 || string(response[2]) == "null" {
-			break
+			return keys, nil
 		}
 		var next string
-		if err := json.Unmarshal(response[2], &next); err != nil || next == "" {
-			break
+		if err := json.Unmarshal(response[2], &next); err != nil {
+			return nil, fmt.Errorf("parse album page token: %w", err)
+		}
+		if next == "" {
+			return keys, nil
+		}
+		if next == page {
+			return nil, fmt.Errorf("album items repeat page token")
 		}
 		page = next
 	}
-	return keys, nil
+	return nil, fmt.Errorf("album has more than %d pages; skipping instead of returning a partial list", maxAlbumItemPages)
 }
 
 // ListAlbumItems returns the items in one album, including every page. It is
@@ -423,7 +454,8 @@ func (c *Client) ListAlbumItems(ctx context.Context, albumKey string) ([]MediaIt
 	items := make([]MediaItem, 0)
 	seen := make(map[string]bool)
 	var page any
-	for pageNum := 0; pageNum < 200; pageNum++ {
+	pageNum := 0
+	for ; pageNum < maxAlbumItemPages; pageNum++ {
 		data, err := c.rpc(ctx, "snAcKc", []any{albumKey, page, nil, nil})
 		if err != nil {
 			return nil, err
@@ -454,7 +486,13 @@ func (c *Client) ListAlbumItems(ctx context.Context, albumKey string) ([]MediaIt
 		if err := json.Unmarshal(response[2], &next); err != nil || next == "" {
 			break
 		}
+		if next == page {
+			return nil, fmt.Errorf("album items repeat page token")
+		}
 		page = next
+	}
+	if pageNum == maxAlbumItemPages {
+		return nil, fmt.Errorf("album has more than %d pages; stopping instead of importing a partial album", maxAlbumItemPages)
 	}
 	return items, nil
 }
@@ -608,22 +646,8 @@ func (c *Client) DownloadMediaToFile(ctx context.Context, mediaKey, destPath str
 		return info, fmt.Errorf("Google returned %s instead of the original file; refresh the browser session and include the googleusercontent.com cookies if Google asks for them", contentType)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
-		return info, fmt.Errorf("create download directory: %w", err)
-	}
-	file, err := os.Create(destPath)
-	if err != nil {
-		return info, fmt.Errorf("create download file: %w", err)
-	}
-	_, copyErr := io.Copy(file, resp.Body)
-	closeErr := file.Close()
-	if copyErr != nil {
-		_ = os.Remove(destPath)
-		return info, fmt.Errorf("write download: %w", copyErr)
-	}
-	if closeErr != nil {
-		_ = os.Remove(destPath)
-		return info, fmt.Errorf("close download: %w", closeErr)
+	if _, err := fsutil.CopyToFile(destPath, resp.Body, 0644); err != nil {
+		return info, fmt.Errorf("write download: %w", err)
 	}
 	return info, nil
 }

@@ -10,12 +10,12 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/config"
+	"warreth.dev/gphotos2immich/pkg/fsutil"
 	"warreth.dev/gphotos2immich/pkg/immich"
 	"warreth.dev/gphotos2immich/pkg/progress"
 	"warreth.dev/gphotos2immich/pkg/redact"
@@ -322,18 +322,16 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
 
-	// Read existing to keep any extra fields intact
-	existingContent, _ := os.ReadFile(s.configPath)
-	var existingMap map[string]interface{}
-	if len(existingContent) > 0 {
-		_ = json.Unmarshal(existingContent, &existingMap)
-	}
-	if existingMap == nil {
-		existingMap = make(map[string]interface{})
-	}
-	var existingCfg config.Config
-	if len(existingContent) > 0 {
-		_ = json.Unmarshal(existingContent, &existingCfg)
+	// Read existing to keep any extra fields intact. An unreadable or
+	// damaged file is never replaced: every field the form does not send
+	// (accounts, credentials, notification settings) would be lost.
+	existingMap, existingCfg, _, err := readConfigDocument(s.configPath)
+	if err != nil {
+		log.Printf("Refusing to save the configuration: %v", err)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
 	}
 
 	// The settings form may omit the API key so a saved page never overwrites
@@ -453,70 +451,57 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{"status": "ok"}`))
 }
 
+// ConfigJournalPath is where writeConfigFile keeps the complete new config
+// while it rewrites a bind-mounted config.json in place. main sets it to a
+// file in the writable data volume; RecoverConfigWrite uses it at startup. An
+// empty value disables the journal.
+var ConfigJournalPath = ""
+
 // writeConfigFile replaces the config. A bind-mounted config.json cannot be
 // replaced by rename, so a failed rename falls back to rewriting the existing
-// file in place. The existing file mode is preserved.
+// file in place, journaled through ConfigJournalPath so a write that is cut
+// short can be finished on the next start. The existing file mode is kept.
 func writeConfigFile(path string, data []byte) error {
-	mode := os.FileMode(0644)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode().Perm()
-	}
-	dir := filepath.Dir(path)
-	tmp, err := createTemp(dir, ".config-*.tmp")
-	if err != nil {
-		// A read-only root filesystem with a bind-mounted config.json allows
-		// writing the file itself but not creating a sibling temp file.
-		if writeErr := writeFileInPlace(path, data, mode); writeErr != nil {
-			return fmt.Errorf("create temp config: %v; write in place: %w", err, writeErr)
-		}
-		return nil
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := renameFile(tmpName, path); err != nil {
-		// Docker bind mounts expose config.json as a mount point. Rename over
-		// it returns EBUSY; writing the existing file still works.
-		if writeErr := writeFileInPlace(path, data, mode); writeErr != nil {
-			return fmt.Errorf("replace config: %v; write in place: %w", err, writeErr)
-		}
-	}
-	return nil
+	return fsutil.ReplaceFile(path, data, ConfigJournalPath)
 }
 
-var (
-	renameFile = os.Rename
-	createTemp = os.CreateTemp
-)
+// RecoverConfigWrite finishes a config write that was interrupted while
+// config.json was being rewritten in place. It only rewrites config.json when
+// the file is a truncated copy of the journal, so a hand edit is never lost.
+func RecoverConfigWrite(path string) (fsutil.RecoverResult, error) {
+	if ConfigJournalPath == "" {
+		return fsutil.RecoverNone, nil
+	}
+	return fsutil.RecoverReplace(path, ConfigJournalPath)
+}
 
-func writeFileInPlace(path string, data []byte, mode os.FileMode) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+// readConfigDocument reads config.json as both a raw map (to keep fields the
+// typed config does not know) and a typed config. A missing or empty file is an
+// empty document. Any other read or parse error is returned: writers must not
+// replace a file they could not read, or every value they do not set is lost.
+func readConfigDocument(path string) (map[string]interface{}, config.Config, []byte, error) {
+	var cfg config.Config
+	doc := map[string]interface{}{}
+	content, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		if os.IsNotExist(err) {
+			return doc, cfg, nil, nil
+		}
+		return nil, cfg, nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return err
+	if len(bytes.TrimSpace(content)) == 0 {
+		return doc, cfg, content, nil
 	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
+	if err := json.Unmarshal(content, &doc); err != nil {
+		return nil, cfg, content, fmt.Errorf("%s is not valid JSON (%v); fix or remove it before saving from the Web UI", path, err)
 	}
-	return file.Close()
+	if doc == nil {
+		doc = map[string]interface{}{}
+	}
+	if err := json.Unmarshal(content, &cfg); err != nil {
+		return nil, cfg, content, fmt.Errorf("%s does not match the config format (%v); fix it before saving from the Web UI", path, err)
+	}
+	return doc, cfg, content, nil
 }
 
 // mergeNotifications keeps nested notification settings the current form does

@@ -1,0 +1,76 @@
+# Rootless Podman Quadlet unit for gPhotos2Immich.
+# Same settings as ../docker-compose.yml.
+#
+# Install:
+#   mkdir -p ~/.config/containers/systemd ~/gphotos2immich/data
+#   [ -f ~/gphotos2immich/config.json ] || echo '{"googlePhotos": []}' > ~/gphotos2immich/config.json
+#   cp gphotos2immich.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user start gphotos2immich
+#
+# The service is named after this file (gphotos2immich.service).
+# To start it at boot without a login session: loginctl enable-linger "$USER"
+
+[Unit]
+Description=gPhotos2Immich (Google Photos album sync for Immich)
+
+[Container]
+Image=ghcr.io/upmcplanetracker/gphotos2immich:latest
+ContainerName=gphotos2immich
+
+# The image runs as UID/GID 1000. keep-id maps your host user to it, so
+# config.json and data/ stay owned by you on the host. No chown needed.
+UserNS=keep-id:uid=1000,gid=1000
+User=1000:1000
+
+# Hardening, as in docker-compose.yml (read_only, cap_drop, no-new-privileges, tmpfs).
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+Tmpfs=/tmp:size=16m
+
+# Publish on localhost only; put a reverse proxy in front for remote access.
+PublishPort=127.0.0.1:8080:8080
+
+Environment=TZ=UTC
+Environment=PORT=8080
+# Environment=LISTEN_ADDR=0.0.0.0           # inside the container; restrict with PublishPort above
+# Environment=WEBUI_USER=admin
+# Environment=WEBUI_LOGIN_MAX_FAILURES=5     # wrong logins before an IP is locked out; 0 = log only
+# Environment=WEBUI_LOGIN_LOCKOUT=15m        # first lockout; repeats double, up to 24h
+# Environment=WEBUI_TRUSTED_PROXIES=         # reverse proxy IPs/CIDRs, e.g. 10.89.0.0/16
+# Environment=DISABLE_WEBUI=false            # true/false, 1/0, yes/no; anything else stops startup
+# Environment=LOG_SECRETS=show
+
+# Web UI password from a Podman secret (recommended). Create it once with:
+#   read -rsp 'WebUI password: ' pw; echo; printf '%s' "$pw" | podman secret create gphotos2immich-webui -; unset pw
+# Secret=gphotos2immich-webui,type=mount,target=/run/secrets/webui_password
+# Environment=WEBUI_PASSWORD_FILE=/run/secrets/webui_password
+
+# config.json is a single-file mount, so the app rewrites it in place and
+# journals the write in data/ (data/config.json.pending) to survive a restart
+# mid-write. data/ must be writable.
+Volume=%h/gphotos2immich/config.json:/app/config.json:Z
+Volume=%h/gphotos2immich/data:/app/data:Z
+
+# Give a running import or upload time to save its progress on stop
+# (Podman's default is 10 s before SIGKILL). Same as stop_grace_period in
+# docker-compose.yml. Keep it below TimeoutStopSec in [Service].
+# (PodmanArgs instead of StopTimeout= so the unit also loads on Podman 4.x.)
+PodmanArgs=--stop-timeout=50
+
+HealthCmd=gphotos2immich healthcheck
+HealthInterval=30s
+HealthTimeout=6s
+HealthStartPeriod=30s
+HealthRetries=3
+
+[Service]
+# docker-compose uses "restart: unless-stopped"; under systemd, a stop you
+# issue (systemctl --user stop) is never undone by Restart=always.
+Restart=always
+# Must be longer than --stop-timeout above.
+TimeoutStopSec=70
+
+[Install]
+WantedBy=default.target

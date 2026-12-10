@@ -21,9 +21,14 @@ services:
       # - WEBUI_LOGIN_MAX_FAILURES=5     # wrong logins before an IP is locked out; 0 = log only
       # - WEBUI_LOGIN_LOCKOUT=15m        # first lockout; repeats double, up to 24h
       # - WEBUI_TRUSTED_PROXIES=         # reverse proxy IPs/CIDRs, e.g. 10.89.0.0/16
-      # - DISABLE_WEBUI=false
+      # - DISABLE_WEBUI=false             # true/false, 1/0, yes/no; anything else stops startup
       # - LOG_SECRETS=show
     volumes:
+      # config.json is a single-file mount, so the app rewrites it in place and
+      # journals the write in ./data (config.json.pending). ./data must be writable.
       - ./config.json:/app/config.json
       - ./data:/app/data
+    # Time for a running import or upload to save its progress on stop
+    # (Docker's default is 10s before SIGKILL).
+    stop_grace_period: 50s
     restart: unless-stopped

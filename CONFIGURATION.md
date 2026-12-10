@@ -2,11 +2,11 @@
 
 For advanced setups, environments where a Web UI is undesirable, or fully automated deployments, you can configure `gPhotos2Immich` strictly via a `config.json` file.
 
-If you don't use the Web UI, you can disable it entirely by setting the `DISABLE_WEBUI=true` environment variable. Every option below can also be edited from the built-in Web UI, which includes a connection test and live logs.
+If you don't use the Web UI, you can disable it entirely by setting the `DISABLE_WEBUI=true` environment variable (`1`/`yes`/`on` work too; an unrecognized value stops startup with an error). Every option below can also be edited from the built-in Web UI, which includes a connection test and live logs.
 
 ## Environment Variables
 
-The `IMMICH_API_KEY` and `IMMICH_API_URL` environment variables override the corresponding `config.json` values at runtime. This is useful for key rotation: update the ENV var on your container and the next config read picks it up, even if a `config.json` with an older key exists. When neither ENV var is set, `config.json` is used unchanged. If neither the file nor the ENV vars provide credentials, the app waits for configuration via the Web UI (or exits if the Web UI is disabled).
+The `IMMICH_API_KEY` and `IMMICH_API_URL` environment variables override the corresponding `config.json` values at runtime. This is useful for key rotation: update the ENV var on your container and the next config read picks it up, even if a `config.json` with an older key exists. With accounts configured, `IMMICH_API_KEY` replaces the key of the **default import account** (in memory only; `config.json` is not changed), so it must belong to that account's Immich user. Other accounts keep their own keys. When neither ENV var is set, `config.json` is used unchanged. Without a `config.json`, the two ENV vars alone are enough and every other option gets its normal default. If neither the file nor the ENV vars provide credentials, the app waits for configuration via the Web UI (or exits if the Web UI is disabled).
 
 ### Web UI and container hardening
 
@@ -17,7 +17,7 @@ The `IMMICH_API_KEY` and `IMMICH_API_URL` environment variables override the cor
 | `WEBUI_PASSWORD` | none | Enables HTTP Basic authentication for every route except `GET /healthz`. Without it the Web UI is open and a warning is logged at startup. |
 | `WEBUI_PASSWORD_FILE` | none | Reads the password from a file (a Podman or Docker secret). Wins over `WEBUI_PASSWORD`. A trailing newline is ignored. |
 | `WEBUI_USER` | `admin` | Basic authentication user name. |
-| `DISABLE_WEBUI` | `false` | Set to `true` to run without the Web UI. |
+| `DISABLE_WEBUI` | `false` | `true`/`1`/`yes`/`on` runs without the Web UI. An unrecognized value stops startup with an error instead of leaving the UI on. |
 | `WEBUI_LOGIN_MAX_FAILURES` | `5` | Wrong logins one client IP may make within `WEBUI_LOGIN_LOCKOUT` before it is locked out. `0` turns the lockout off (failed logins are still logged). |
 | `WEBUI_LOGIN_LOCKOUT` | `15m` | Length of the first lockout and the window in which failures are counted. A repeat lockout within a day doubles, up to 24 hours. |
 | `WEBUI_TRUSTED_PROXIES` | none | Comma-separated IPs or CIDR ranges of reverse proxies, e.g. `10.89.0.0/16`. Requests from them are attributed to the right-most `X-Forwarded-For` address that is not a trusted proxy. |
@@ -39,7 +39,9 @@ The lockout applies to the address the app sees. Behind a reverse proxy, set `WE
 
 `GET /healthz` answers `ok` without authentication. The image's `HEALTHCHECK` runs `gphotos2immich healthcheck`, which probes that endpoint on `LISTEN_ADDR`/`PORT` (`127.0.0.1` when listening on all interfaces) and passes when the Web UI is disabled.
 
-The image runs as UID/GID 1000 with no root entrypoint. It works with a read-only root filesystem, all capabilities dropped and `no-new-privileges`. Only `/app/data` and the bind-mounted `/app/config.json` need to be writable by UID 1000. When the config directory is read-only, the app rewrites `config.json` in place instead of through a temporary file.
+The image runs as UID/GID 1000 with no root entrypoint. It works with a read-only root filesystem, all capabilities dropped and `no-new-privileges`. Only `/app/data` and the bind-mounted `/app/config.json` need to be writable by UID 1000. When `config.json` cannot be replaced atomically (a single-file mount, or a read-only config directory), the app rewrites it in place and first stores the complete new file in `data/config.json.pending`. If the container is killed during that write, the next start finishes it; see [Data files and crash safety](#data-files-and-crash-safety).
+
+Give the container time to stop cleanly: a running import or upload saves its progress when it is stopped. The provided [docker-compose.yml](docker-compose.yml) sets `stop_grace_period: 50s` and the [Podman Quadlet unit](podman/gphotos2immich.container) sets `--stop-timeout=50`; the engines' default is 10 seconds.
 
 ### Log redaction
 
@@ -185,6 +187,28 @@ Settings in the Web UI save automatically as you change them. The top bar shows 
 | `notifications.ntfy.onImportComplete` | bool | `false` | Notify through ntfy when an import finishes. |
 | `notifications.ntfy.onUploadComplete` | bool | `false` | Notify through ntfy when an Immich album finished uploading to Google Photos. |
 
+## Data files and crash safety
+
+Everything the app remembers lives in the data directory (`/app/data`). Each file is written to a temporary file, flushed and renamed into place, so a crash or power loss leaves either the old or the new version, never a half-written one.
+
+| File | Contents |
+| --- | --- |
+| `sync-state.json` | Google item → Immich asset map (see [Dedup modes](#dedup-modes)). Albums imported into another account's library use keys prefixed `acct:<immich user id>/`. |
+| `upload-state.json` | What was uploaded to Google Photos, per Immich album. |
+| `album-discovery.json` | Albums auto-add has already seen. |
+| `pending-descriptions.json` | Description updates not yet written to Immich. Immich ignores descriptions on upload, so they are written afterwards; this file lets them survive a restart. |
+| `config.json.pending` | Only during an in-place `config.json` rewrite (see above). |
+| `upload-staging/`, `private-staging/` | Scratch space for files in transit. Emptied at the start of every run, so files left by a killed run are never uploaded. |
+
+What happens after an interruption:
+
+- **Import:** the dedup state is saved at every incremental album update (about every 10%), not only at the end of an album, and on shutdown. A restart repeats at most the last stretch, and Immich's checksum dedup catches anything uploaded twice.
+- **Private albums:** progress is saved every 25 items and when the run is cancelled.
+- **Google Photos upload:** files are uploaded in batches of 100, and each batch is recorded before the next starts. A large album makes progress on every run even when one run hits the one-hour limit.
+- **`config.json`:** on start, an interrupted in-place write is finished only when `config.json` is a truncated copy of `config.json.pending`. Any other content (for example a hand edit) is left alone, and the pending file is kept as `config.json.pending.unapplied` for you to inspect.
+- **Damaged state files:** a state file that cannot be parsed is renamed to `<name>.corrupt-<UTC time>` and the app starts with a fresh state; the log names the file. Without the rename the first save would overwrite it. A file that cannot be read at all (permissions) is left untouched and the app does not save that state until it can read it.
+- **Damaged `config.json`:** the Web UI refuses to save over a `config.json` it cannot read or parse (HTTP 409), because the save would drop every field the form does not send. Fix the file by hand first.
+
 ## Dedup modes
 
 The app keeps a persistent map of Google Photos item IDs to Immich asset IDs in `data/sync-state.json`. `dedupMode` controls what happens when that map points at an asset that no longer exists in Immich.
@@ -208,7 +232,7 @@ If you compress originals with a tool such as [immich-compressor](https://github
 | `googlePhotos[].source` | string | empty | `picker`, `auto`, or empty for a pasted link. Informational. |
 | `googlePhotos[].albumName` | string | auto-detected | Optional override for the Immich album name. If omitted, the Google album title is used. |
 | `googlePhotos[].syncInterval` | string | `24h` | How often to re-check this album (e.g. `12h`, `60m`, `1h30m`). |
-| `googlePhotos[].immichAlbumId` | string | auto-matched | Existing Immich album id. The Web UI selects an exact title match automatically. Leave empty to create the album on the first import when the Google album has photos. |
+| `googlePhotos[].immichAlbumId` | string | auto-matched | Existing Immich album id. The Web UI selects an exact title match automatically. Leave empty to create the album on the first import when the Google album has photos. The album is looked up and created in the import owner's own library. If Immich's album list cannot be read, the album is skipped for that cycle instead of risking a duplicate album, and retried on the next. |
 | `googlePhotos[].immichAccountId` | string | default import account | Advanced import owner. Use the account `id` or its Immich user UUID. Empty uses the default import account. |
 | `googlePhotos[].uploadToGoogle` | bool | `false` | Upload new assets from the linked Immich album back to this shared Google Photos album. Not available for private albums (no `url`). |
 | `googlePhotos[].upload.storageMode` | string | inherited | Per-album override for `quota` or `unlimited`. |
@@ -246,6 +270,10 @@ Browser cookies expire eventually. If **Verify mapping** or an upload reports th
 The upload direction also requires the Google album to be shared with you and **Collaborate** to be enabled. The album key is resolved from the public share URL and shown by **Verify mapping**. When a browser session is connected, verification also labels the album as owned or shared.
 
 Live Photos are uploaded as a linked still + video pair by default. Set `skipLivePhotos` to upload only the still.
+
+Assets that came from Google Photos are never uploaded back. The dedup state is the main record; assets named the way this app names its imports (`gp_<item id>.<ext>`) are also skipped, so a lost state file cannot send imports back to Google.
+
+The optional re-upload check (`reuploadDeleted`) only runs on a complete album listing from Google. If the listing is missing, malformed or cut short, the check is skipped for that run instead of re-uploading photos that are still there.
 
 Deletions are never propagated. Removing a photo from Immich or Google Photos does not delete it on the other side.
 
@@ -306,7 +334,7 @@ One gPhotos2Immich instance can import for several people on the same Immich ser
 
 **Accounts.** Each person gets an account under **Accounts & Users** with their Immich user and **their own Immich API key**, created in Immich under *Account Settings → API Keys* while logged in as that person. Immich makes whoever owns the API key the owner of each upload, so the key decides whose library a photo lands in. One account is the *default import account*. Its key is the main connection, and it owns every album that doesn't say otherwise.
 
-**Which album goes to whom.** Every album in the sync list has one **Import owner** (`immichAccountId`). The control shows on each album when the Web UI is in Advanced mode. The album is imported with that account's key into that person's library. If it's left empty, the album goes to the default import account. Private albums also use that account's Google browser session.
+**Which album goes to whom.** Every album in the sync list has one **Import owner** (`immichAccountId`). The control shows on each album when the Web UI is in Advanced mode. The album is imported with that account's key into that person's library: finding or creating the Immich album, uploads, Live Photo links, adding to the album and description updates all use that key, and that account's dedup entries are kept separate, so the same Google album can be imported for one person without being skipped for another. If it's left empty, the album goes to the default import account. Private albums also use that account's Google browser session.
 
 **One album, two people.** An album has exactly one import owner, so don't list the same share link twice to import it for two people. Import it once, then share it inside Immich: open the album in Immich and add the other user under **Share** (or use Immich partner sharing). Both people see the same photos, which are stored once.
 
@@ -319,7 +347,7 @@ Notifications are optional. Two independent channels are available:
 - **Immich** sends a notification through the admin notification API. Choose the default import account or another linked account with an Immich API key. That account's key is used, and the notification appears in that person's Immich account. The key needs `notification.create`, which Immich currently grants to admin keys with all permissions.
 - **ntfy** posts to `notifications.ntfy.url` and `notifications.ntfy.topic`. Use `https://ntfy.sh` or your own server, and add a bearer token if the topic is protected.
 
-Each channel has its own event switches. If one channel fails, the other still sends, and a failed notification never interrupts a sync. The **Send test notification** button reports the exact error for the chosen channel.
+Each channel has its own event switches. If one channel fails, the other still sends, and a failed notification never interrupts a sync. An album that Google returns only partly (a later page fails to load) is imported as far as it was read and counted as a failed album, so it shows up in the sync-failed notification instead of passing silently. The **Send test notification** button reports the exact error for the chosen channel.
 
 Everything is configured under **Notifications** in the Web UI. The Immich target list only offers accounts with a working Immich API key. ntfy settings and the access token are stored in `config.json`, so keep the data directory private.
 
@@ -339,6 +367,7 @@ Both features read the album list of a Google account through its browser sessio
 - An album without a share link is not added. It is picked up once someone creates a link for it.
 - An album is remembered once it is added. Removing it from the sync list does not bring it back. The remembered albums live in `data/album-discovery.json`; delete that file to start over.
 - Additions are logged and shown on the Activity page. An expired browser session is logged as a warning and retried on the next scan.
+- A scan only uses a complete album list. If Google's list cannot be read to the end, the scan fails and is retried on the next interval, so a baseline never misses albums that exist.
 
 The settings page autosaves the whole album list. Albums added by the picker or the scan while the page is open are kept on the next save. A row with a Google album key is only removed when you delete it in the UI.
 
@@ -347,6 +376,8 @@ The settings page autosaves the whole album list. Albums added by the picker or 
 Private albums are the albums in your own Google Photos account. They use the browser cookies of the default import account: open **Accounts & Users**, edit that account, and add a `cookies.txt` for `photos.google.com` under **Browser cookies**. The file is stored at the account's `webCookiesFile` with mode 0600.
 
 Open **Private albums**, choose an album, pick an existing Immich album or create a new one, and press **Import**. The importer downloads the original files, skips items it already imported, and shows progress on the same page. It is manual and does not propagate deletions. For a schedule, add the album through **Albums → Choose from Google Photos** instead.
+
+One album is imported by one run at a time: if the schedule is already importing it, a second start reports that it is already being imported. A run stops when the app restarts or its config changes, after saving what it imported so far.
 
 Limitations: Live Photo motion is imported as the still only. If Google asks for a fresh browser session, export the cookies again and reconnect. The feature is experimental.
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -472,3 +473,42 @@ var _ gphotos.Client = (*fakeGoogle)(nil)
 var _ AlbumResolver = (*fakeResolver)(nil)
 var _ AlbumUploader = (*fakeUploader)(nil)
 var _ WebClient = (*fakeWeb)(nil)
+
+// After a config reload the old and the new Service can both be asked to
+// upload the same album; the guard must cover both.
+func TestSyncAlbumGuardIsSharedAcrossServices(t *testing.T) {
+	block := make(chan struct{})
+	started := make(chan struct{})
+	first := New(Options{Uploader: blockingUploader{started: started, block: block}})
+	second := New(Options{Uploader: &fakeUploader{}})
+	cfg := &config.Config{GooglePhotos: []config.GooglePhotosConfig{{URL: "u", UploadToGoogle: true, ImmichAlbumID: "album-x"}}}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := first.SyncAlbum(context.Background(), cfg, 0, "gkey")
+		done <- err
+	}()
+	<-started
+	if _, err := second.SyncAlbum(context.Background(), cfg, 0, "gkey"); err == nil ||
+		!strings.Contains(err.Error(), "already running") {
+		t.Fatalf("second service err = %v", err)
+	}
+	if !second.Running("album-x") {
+		t.Fatal("Running must see the other service's upload")
+	}
+	close(block)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+type blockingUploader struct {
+	started chan struct{}
+	block   chan struct{}
+}
+
+func (b blockingUploader) SyncAlbum(context.Context, upload.AlbumMapping) (upload.Summary, error) {
+	close(b.started)
+	<-b.block
+	return upload.Summary{}, nil
+}

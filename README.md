@@ -18,15 +18,18 @@ Image: `ghcr.io/upmcplanetracker/gphotos2immich:latest` (`linux/amd64` only).
    [ -f ~/gphotos2immich/config.json ] || echo '{"googlePhotos": []}' > ~/gphotos2immich/config.json
    ```
 
-2. Start it with [docker-compose.yml](docker-compose.yml) or the [Podman Quadlet unit](docs/SETUP.md#podman-quadlet-rootless).
+2. Start it with [docker-compose.yml](docker-compose.yml) or the rootless Podman Quadlet unit [podman/gphotos2immich.container](podman/gphotos2immich.container) (same settings; install steps in [docs/SETUP.md](docs/SETUP.md#podman-quadlet-rootless)).
 3. Open the Web UI on port 8080, connect Immich, add an account with browser cookies for `photos.google.com`, and use **Albums → Choose from Google Photos**.
 
 > [!IMPORTANT]
 > Without a password the Web UI is open to anyone who can reach it, and it holds Immich API keys and Google session cookies. Set `WEBUI_PASSWORD` / `WEBUI_PASSWORD_FILE` or bind it to localhost with `LISTEN_ADDR`.
 
+> [!NOTE]
+> Known limitation: if a Google Photos upload is interrupted, a Live Photo already sent can be reported by gotohp as skipped and left out of an album you own until a browser session is connected for that account.
+
 ## Documentation
 
-- **[CONFIGURATION.md](CONFIGURATION.md)**: every option, environment variables, accounts and import owners, the album picker and auto-add, Google Photos upload, private albums, notifications and HTTP endpoints
+- **[CONFIGURATION.md](CONFIGURATION.md)**: every option, environment variables, data files and crash safety, accounts and import owners, the album picker and auto-add, Google Photos upload, private albums, notifications and HTTP endpoints
 - **[docs/SETUP.md](docs/SETUP.md)**: what this fork changes, Quadlet install, troubleshooting, logging and releasing
 - [home-assistant.yaml](home-assistant.yaml): Home Assistant example
 

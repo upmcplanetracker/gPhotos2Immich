@@ -121,7 +121,7 @@ func TestProcessAlbumRoutesPrivateEntries(t *testing.T) {
 	// An existing Immich album with the same name is used, so the run reaches
 	// the Google listing instead of creating an album.
 	entry := config.GooglePhotosConfig{GoogleAlbumKey: "K", AlbumName: "Trip", ImmichAccountID: "other"}
-	result := application.processAlbum(context.Background(), entry, []immich.Album{{Id: "a1", AlbumName: "trip"}}, nil)
+	result := application.processAlbum(context.Background(), entry, newCycle(application, []immich.Album{{Id: "a1", AlbumName: "trip"}}, nil, nil))
 	if gotPath != "./data/gphotos-web-cookies-other.txt" {
 		t.Fatalf("cookies path = %q", gotPath)
 	}
@@ -130,7 +130,7 @@ func TestProcessAlbumRoutesPrivateEntries(t *testing.T) {
 	}
 
 	// Without a matching album the service tries to create one first.
-	result = application.processAlbum(context.Background(), entry, nil, nil)
+	result = application.processAlbum(context.Background(), entry, newCycle(application, nil, nil, nil))
 	if result.Err == nil || !strings.Contains(result.Err.Error(), "create Immich album") {
 		t.Fatalf("expected album creation attempt, got %+v", result)
 	}

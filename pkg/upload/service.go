@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"warreth.dev/gphotos2immich/pkg/fsutil"
 	"warreth.dev/gphotos2immich/pkg/gphotos"
 	"warreth.dev/gphotos2immich/pkg/immich"
 	"warreth.dev/gphotos2immich/pkg/redact"
@@ -188,7 +189,9 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 	}
 
 	albumDir := filepath.Join(s.StagingRoot, sanitizeID(mapping.ImmichAlbumID))
-	if err := os.MkdirAll(albumDir, 0755); err != nil {
+	// gotohp uploads everything in the staging directory, so files left by a
+	// killed run (stale or half-written) must never be in it.
+	if err := fsutil.ResetDir(albumDir, 0755); err != nil {
 		return summary, fmt.Errorf("create staging directory: %w", err)
 	}
 	defer os.RemoveAll(albumDir)
@@ -207,10 +210,6 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 	// already marks as done are only re-checked when the re-upload check is
 	// enabled, and that decision needs the album contents, so they are
 	// collected separately.
-	type plannedAsset struct {
-		asset immich.AlbumAsset
-		route AccountRoute
-	}
 	var plan []plannedAsset
 	var recheck []plannedAsset
 	routes := make(map[string]AccountRoute)
@@ -222,7 +221,10 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 		if asset.Id == "" {
 			continue
 		}
-		if imported[asset.Id] {
+		// The dedup state is the main record of imported assets, but it may
+		// not have been saved before a crash. Assets named the way this tool
+		// names its imports are never sent back either.
+		if imported[asset.Id] || isImportedFilename(asset.OriginalFileName) {
 			summary.Skipped++
 			continue
 		}
@@ -290,20 +292,70 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 		summary.Skipped++
 	}
 
+	// Upload in batches. Each batch is staged, uploaded and saved before the
+	// next one starts, so an interruption (container restart, the scheduled
+	// run's time limit) loses at most one batch of results instead of the
+	// whole album, and a large album makes progress on every run.
+	totalStaged := 0
+	for start := 0; start < len(plan); start += uploadBatchSize {
+		end := start + uploadBatchSize
+		if end > len(plan) {
+			end = len(plan)
+		}
+		staged, err := s.uploadBatch(ctx, mapping, plan[start:end], len(plan)-start, albumDir, useWebAdd, &summary, logger)
+		totalStaged += staged
+		if err != nil {
+			return summary, err
+		}
+	}
+
+	if totalStaged == 0 {
+		s.State.SetAlbumMeta(mapping.ImmichAlbumID, mapping.GoogleAlbumKey, mapping.GoogleAlbumURL, time.Now())
+		if err := s.State.Save(); err != nil {
+			return summary, err
+		}
+	}
+	return summary, nil
+}
+
+// uploadBatchSize is the number of assets staged and uploaded per gotohp run.
+const uploadBatchSize = 100
+
+// plannedAsset is one asset to upload and the account that uploads it.
+type plannedAsset struct {
+	asset immich.AlbumAsset
+	route AccountRoute
+}
+
+// isImportedFilename reports whether an Immich file name is one this tool
+// gives to items imported from Google Photos ("gp_<item id>.<ext>").
+func isImportedFilename(name string) bool {
+	return strings.HasPrefix(name, "gp_")
+}
+
+// uploadBatch stages one batch in a freshly emptied staging directory, uploads
+// it per account and saves the state. remaining is the number of planned
+// assets from this batch to the end of the album, used to count the rest as
+// failed when the Immich key cannot download originals. It returns how many
+// files were staged.
+func (s *Service) uploadBatch(ctx context.Context, mapping AlbumMapping, batch []plannedAsset, remaining int, albumDir string, useWebAdd bool, summary *Summary, logger *slog.Logger) (int, error) {
+	if err := fsutil.ResetDir(albumDir, 0755); err != nil {
+		return 0, fmt.Errorf("create staging directory: %w", err)
+	}
 	// Stage every planned asset in its account's sub-directory, so a gotohp
 	// run for one account never sees another account's files.
 	groups := make(map[string]*uploadGroup)
 	var groupOrder []string
 	staged := 0
 
-	for i, entry := range plan {
+	for i, entry := range batch {
 		if err := ctx.Err(); err != nil {
-			return summary, err
+			return staged, err
 		}
 		asset := entry.asset
 		group := stagingGroup(groups, &groupOrder, albumDir, entry.route)
 		if err := os.MkdirAll(group.dir, 0755); err != nil {
-			return summary, fmt.Errorf("create staging directory: %w", err)
+			return staged, fmt.Errorf("create staging directory: %w", err)
 		}
 
 		stillName := asset.OriginalFileName
@@ -317,10 +369,13 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 				// Every remaining file would fail the same way, and repeating
 				// it once per photo hides the cause. Count the rest and stop so
 				// the API key can be fixed.
-				summary.Failed += len(plan) - i
+				summary.Failed += remaining - i
 				logger.Error("Immich API key cannot download photos for the Google upload",
 					"album_id", mapping.ImmichAlbumID, "error", err)
-				return summary, err
+				return staged, err
+			}
+			if ctx.Err() != nil {
+				return staged, ctx.Err()
 			}
 			logger.Warn("Could not download Immich asset for Google upload", "asset_id", asset.Id, "error", err)
 			s.State.Set(mapping.ImmichAlbumID, asset.Id, AssetState{
@@ -365,11 +420,11 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 	}
 
 	if staged == 0 {
-		s.State.SetAlbumMeta(mapping.ImmichAlbumID, mapping.GoogleAlbumKey, mapping.GoogleAlbumURL, time.Now())
+		// Download failures above are recorded; keep them on disk.
 		if err := s.State.Save(); err != nil {
-			return summary, err
+			return 0, err
 		}
-		return summary, nil
+		return 0, nil
 	}
 
 	var errs []error
@@ -378,11 +433,11 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 		if group.staged == 0 {
 			continue
 		}
-		if err := s.uploadGroup(ctx, mapping, group, useWebAdd, &summary, logger); err != nil {
+		if err := s.uploadGroup(ctx, mapping, group, useWebAdd, summary, logger); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return summary, errors.Join(errs...)
+	return staged, errors.Join(errs...)
 }
 
 // resolveRoute asks the resolver which account receives this asset. Without a

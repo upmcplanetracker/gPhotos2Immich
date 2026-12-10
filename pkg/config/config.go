@@ -3,7 +3,6 @@ package config
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -504,6 +503,27 @@ func (c *Config) ApplyDefaults() {
 	c.ApiKey = ""
 }
 
+// applyEnvAPIKey makes key the import connection key. Without accounts the
+// legacy ApiKey already holds it. With accounts it replaces the key of the
+// default import account (in memory only; config.json is not changed).
+func (c *Config) applyEnvAPIKey(key string) {
+	key = strings.TrimSpace(key)
+	if c == nil || key == "" {
+		return
+	}
+	c.ApiKey = key
+	wanted := strings.TrimSpace(c.DefaultImportAccount)
+	if wanted == "" {
+		return
+	}
+	for i := range c.Accounts {
+		if accountMatchesID(c.Accounts[i], wanted) {
+			c.Accounts[i].ImmichAPIKey = key
+			return
+		}
+	}
+}
+
 // EffectiveApiKey returns the Immich API key used for imports. It prefers the
 // default import account and falls back to the legacy internal mirror, so
 // callers never need to inspect the account list.
@@ -668,43 +688,35 @@ func (c *Config) AlbumSkipLivePhotos(gp GooglePhotosConfig) bool {
 }
 
 func ReadConfig(path string) (*Config, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Try ENV vars for basic config
-			apiKey := os.Getenv("IMMICH_API_KEY")
-			apiURL := os.Getenv("IMMICH_API_URL")
+	envKey := strings.TrimSpace(os.Getenv("IMMICH_API_KEY"))
+	envURL := strings.TrimSpace(os.Getenv("IMMICH_API_URL"))
 
-			if apiKey == "" || apiURL == "" {
-				return nil, fmt.Errorf("config file not found and ENV vars missing")
-			}
-
-			return &Config{
-				ApiKey: apiKey,
-				ApiURL: apiURL,
-			}, nil
-		}
-		return nil, err
-	}
-	defer file.Close()
-
-	bytefile, err := io.ReadAll(file)
-	if err != nil {
-		return nil, fmt.Errorf("error reading config: %w", err)
-	}
 	var config Config
-	if err := json.Unmarshal(bytefile, &config); err != nil {
-		return nil, err
+	bytefile, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(bytefile, &config); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+	case os.IsNotExist(err):
+		// No file: the ENV vars alone can configure the connection. The
+		// result still goes through the same defaults as a file below, so
+		// paths, thread counts and notification defaults are set.
+		if envKey == "" || envURL == "" {
+			return nil, fmt.Errorf("config file not found and ENV vars missing")
+		}
+	default:
+		return nil, fmt.Errorf("error reading config: %w", err)
 	}
 
 	// ENV vars take runtime precedence over the config file so rotated
 	// keys (e.g. a new IMMICH_API_KEY deployed via container ENV) are picked
 	// up on the next config read instead of causing auth crash loops.
-	if v := os.Getenv("IMMICH_API_KEY"); v != "" {
-		config.ApiKey = v
+	if envKey != "" {
+		config.ApiKey = envKey
 	}
-	if v := os.Getenv("IMMICH_API_URL"); v != "" {
-		config.ApiURL = v
+	if envURL != "" {
+		config.ApiURL = envURL
 	}
 
 	config.ApiKey = strings.TrimSpace(config.ApiKey)
@@ -715,6 +727,10 @@ func ReadConfig(path string) (*Config, error) {
 	// Derive both defaults, sync isDefault and mirror the connection key. The
 	// legacy ApiKey is kept as-is only when no accounts exist.
 	config.ApplyDefaults()
+	// With accounts, the connection key is the default import account's key,
+	// so ApplyDefaults replaced the ENV key with the stored one. Put the ENV
+	// key on that account, as documented, so a rotated key is really used.
+	config.applyEnvAPIKey(envKey)
 
 	config.GoogleUpload.GotohpBinary = strings.TrimSpace(config.GoogleUpload.GotohpBinary)
 	config.GoogleUpload.GotohpConfig = strings.TrimSpace(config.GoogleUpload.GotohpConfig)
