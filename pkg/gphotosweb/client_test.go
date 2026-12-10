@@ -427,3 +427,45 @@ func TestValidateCookies(t *testing.T) {
 		t.Fatalf("session = %#v", session)
 	}
 }
+
+// A null or truncated album listing must be an error: an empty key set would
+// make the re-upload check upload every photo in the album again.
+func TestAlbumMediaKeysRejectsIncompleteListing(t *testing.T) {
+	bodies := map[string]string{
+		"null payload":     rpcBody("snAcKc", nil),
+		"no item list":     rpcBody("snAcKc", []any{[]any{"meta"}}),
+		"unparsable item":  rpcBody("snAcKc", []any{[]any{"meta"}, []any{"not-an-item"}, nil}),
+		"item without key": rpcBody("snAcKc", []any{[]any{"meta"}, []any{[]any{nil}}, nil}),
+	}
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
+			client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, body)
+			})
+			if keys, err := client.AlbumMediaKeys(context.Background(), "AF1QipAlbum"); err == nil {
+				t.Fatalf("keys = %v, want an error", keys)
+			}
+		})
+	}
+}
+
+func TestAlbumMediaKeysEmptyAlbum(t *testing.T) {
+	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, rpcBody("snAcKc", []any{[]any{"meta"}, nil, nil}))
+	})
+	keys, err := client.AlbumMediaKeys(context.Background(), "AF1QipAlbum")
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("keys = %v, err = %v", keys, err)
+	}
+}
+
+func TestListAlbumsRepeatedTokenIsAnError(t *testing.T) {
+	album := []any{"AF1QipA", []any{}, nil, nil, nil, nil, []any{"cover"}, []any{}, nil, nil, []any{},
+		map[string]any{"72930366": []any{4, "A", []any{}, 1, false, "token", []any{}, []any{}, nil, nil, nil}}}
+	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, rpcBody("Z5xsfc", []any{[]any{album}, "same-token"}))
+	})
+	if albums, err := client.ListAlbums(context.Background()); err == nil {
+		t.Fatalf("albums = %v, want an error instead of a partial list", albums)
+	}
+}

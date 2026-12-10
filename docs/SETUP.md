@@ -11,6 +11,8 @@ Install, troubleshooting, logging and release notes. Every config option is in [
   - Failed logins are logged with the username and IP, and an IP is locked out after 5 wrong logins (`WEBUI_LOGIN_MAX_FAILURES`, `WEBUI_LOGIN_LOCKOUT`, `WEBUI_TRUSTED_PROXIES`).
   - Request timeouts, body limits, cross-site request blocking and security headers.
   - Runs as UID 1000 with no root entrypoint, works with a read-only root filesystem and all capabilities dropped, and has a built-in health check.
+- **Crash safety.** State files are written atomically and flushed; damaged ones are moved aside instead of overwritten; interrupted imports, private imports and Google uploads resume instead of starting over; a `config.json` write cut short by a restart is finished on the next start; album creation never makes duplicates after a timeout or a failed album listing. Details in [Data files and crash safety](../CONFIGURATION.md#data-files-and-crash-safety).
+- **Per-account imports.** An album with an import owner is imported entirely with that account's Immich key (uploads, album, descriptions), into that person's library.
 - **Preflight checks.** At startup, after config changes and from a dashboard button, the app checks every Immich key (and that it belongs to the right user), key permissions, each Google browser session, every shared album link and ntfy. A failed check skips only the albums that depend on it.
 - **amd64-only image** at `ghcr.io/upmcplanetracker/gphotos2immich`. CI is trimmed to the Docker build plus Dependabot.
   There is no arm64 image because the bundled Immich → Google Photos uploader, [gotohp](https://github.com/xob0t/gotohp), only publishes a Linux amd64 binary. An arm64 image would mean building gotohp from source, and I have no arm64 hardware to test it. If you run arm64 and are willing to test, open an issue.
@@ -19,35 +21,15 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 
 ### Podman Quadlet (rootless)
 
-`~/.config/containers/systemd/gphotos2immich.container`:
+The repository ships the unit as [podman/gphotos2immich.container](../podman/gphotos2immich.container). It has the same settings as [docker-compose.yml](../docker-compose.yml): UID/GID 1000 through `UserNS=keep-id`, read-only root filesystem, all capabilities dropped, `no-new-privileges`, a 16 MB `/tmp`, the port on `127.0.0.1` only, the health check and a 50-second stop timeout so a running import or upload can save its progress. Copy it into place:
 
-```ini
-[Unit]
-Description=gPhotos2Immich
-
-[Container]
-Image=ghcr.io/upmcplanetracker/gphotos2immich:latest
-ContainerName=gphotos2immich
-UserNS=keep-id:uid=1000,gid=1000
-ReadOnly=true
-DropCapability=ALL
-NoNewPrivileges=true
-PublishPort=127.0.0.1:8080:8080
-Environment=TZ=America/New_York
-Secret=gphotos2immich-webui,type=mount,target=/run/secrets/webui_password
-Environment=WEBUI_PASSWORD_FILE=/run/secrets/webui_password
-Volume=%h/gphotos2immich/config.json:/app/config.json:Z
-Volume=%h/gphotos2immich/data:/app/data:Z
-HealthCmd=gphotos2immich healthcheck
-HealthInterval=30s
-HealthStartPeriod=30s
-
-[Service]
-Restart=always
-
-[Install]
-WantedBy=default.target
+```bash
+mkdir -p ~/.config/containers/systemd
+curl -fsSL -o ~/.config/containers/systemd/gphotos2immich.container \
+  https://raw.githubusercontent.com/upmcplanetracker/gPhotos2Immich/master/podman/gphotos2immich.container
 ```
+
+Then edit it: set `Environment=TZ=` to your time zone, and uncomment the two `Secret=` / `WEBUI_PASSWORD_FILE` lines once the secret from step 2 exists. Settings beyond the compose file, such as `Network=` or another host port, go under `[Container]` as well. The unit also loads on Podman 4.x (the stop timeout uses `PodmanArgs=--stop-timeout=50` rather than `StopTimeout=`).
 
 The unit is named after the file: `gphotos2immich.container` becomes `gphotos2immich.service`. If you name the file differently, use that name in the commands below.
 
@@ -103,6 +85,7 @@ systemctl --user restart gphotos2immich
   systemctl --user stop gphotos2immich
   podman run --rm -it --name gphotos2immich-test \
     --userns keep-id:uid=1000,gid=1000 --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --tmpfs /tmp:size=16m --stop-timeout 50 \
     -p 127.0.0.1:8080:8080 -e TZ=America/New_York \
     --secret gphotos2immich-webui,type=mount,target=/run/secrets/webui_password \
     -e WEBUI_PASSWORD_FILE=/run/secrets/webui_password \
@@ -119,6 +102,9 @@ systemctl --user restart gphotos2immich
     -c 'id; ls -ln /run/secrets/ /app/config.json /app/data'
   ```
 
+- **`*.corrupt-<time>` files in `data/`.** A state file could not be parsed at startup (for example after a disk problem), so it was moved aside and the app started fresh. The log line names the file. Keep it until the next sync has run, then delete it.
+- **`config.json.pending.unapplied` in `data/`.** The last shutdown interrupted a Web UI save before it changed `config.json`. Your `config.json` was left as it was; the file holds the save that did not happen. Compare, then delete it.
+- **"refusing to save the configuration" / HTTP 409 when saving.** `config.json` on disk is not valid JSON, and saving would drop everything the form does not send. Fix the file (or restore it from a backup) and save again.
 - **"Invalid config" in the log.** This doesn't stop the app. It keeps the Web UI running and waits for you to fix the config there. A common cause is an account with an empty `id` or `immichUserId`.
 
 ### Docker Compose

@@ -31,6 +31,10 @@ type Manager struct {
 	service *Service
 	status  Status
 	cancel  context.CancelFunc
+	// jobs tracks the running import so Shutdown can wait for its final
+	// state save before the app that owns it is replaced.
+	jobs   sync.WaitGroup
+	closed bool
 }
 
 // NewManager creates a manager. A nil service makes Start return an error.
@@ -45,6 +49,10 @@ func (m *Manager) Start(_ context.Context, request Request) (Status, error) {
 		return Status{}, fmt.Errorf("private import is not configured")
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return Status{}, fmt.Errorf("the service is restarting; try again in a moment")
+	}
 	if m.status.Running {
 		status := m.status
 		m.mu.Unlock()
@@ -59,9 +67,11 @@ func (m *Manager) Start(_ context.Context, request Request) (Status, error) {
 		StartedAt: time.Now().UTC(),
 	}
 	status := m.status
+	m.jobs.Add(1)
 	m.mu.Unlock()
 
 	go func() {
+		defer m.jobs.Done()
 		summary, err := m.service.Import(jobCtx, request, func(update Summary) {
 			m.mu.Lock()
 			if m.status.Running {
@@ -95,6 +105,23 @@ func (m *Manager) Start(_ context.Context, request Request) (Status, error) {
 	}()
 
 	return status, nil
+}
+
+// Shutdown cancels a running import and waits until it has stopped and saved
+// its progress. The manager accepts no new imports afterwards. The app calls it
+// before it is replaced, so the job never outlives the app it belongs to.
+func (m *Manager) Shutdown() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.closed = true
+	cancel := m.cancel
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	m.jobs.Wait()
 }
 
 // Status returns the current or last import state.

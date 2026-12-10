@@ -39,3 +39,27 @@ func TestFatalStartupErrorReachesStdout(t *testing.T) {
 		}
 	}
 }
+
+func TestWebUIDisabledParsesBooleans(t *testing.T) {
+	cases := map[string]struct {
+		disabled bool
+		err      bool
+	}{
+		"":      {false, false},
+		"true":  {true, false},
+		"TRUE":  {true, false},
+		"1":     {true, false},
+		"yes":   {true, false},
+		"false": {false, false},
+		"0":     {false, false},
+		"off":   {false, false},
+		"maybe": {false, true},
+	}
+	for value, want := range cases {
+		t.Setenv("DISABLE_WEBUI", value)
+		got, err := webUIDisabled()
+		if got != want.disabled || (err != nil) != want.err {
+			t.Errorf("DISABLE_WEBUI=%q: got %v, err %v", value, got, err)
+		}
+	}
+}

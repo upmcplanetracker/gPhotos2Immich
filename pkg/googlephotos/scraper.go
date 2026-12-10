@@ -31,6 +31,10 @@ type Album struct {
 	Title    string
 	Photos   []Photo
 	MediaKey string // album media key used by the Google Photos API
+	// Incomplete is set when a later page of the album could not be read.
+	// Photos then holds only the pages read so far; callers import them but
+	// must report the album as not fully synced.
+	Incomplete error
 }
 
 type Photo struct {
@@ -143,6 +147,7 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 		}
 	}
 
+	var incomplete error
 	if continueToken != "" {
 		mediaKey := albumMediaKey
 		authKey := extractAuthKeyFromURL(finalURL)
@@ -163,7 +168,11 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 				client.logger.Debug("Fetching album page", "page", page+2, "total_items", len(photos))
 				nextPhotos, nextToken, fetchErr := fetchNextPage(ctx, client, mediaKey, authKey, continueToken, sourcePath, wiz, contributors)
 				if fetchErr != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
 					client.logger.Warn("Pagination stopped", "page", page+2, "error", fetchErr)
+					incomplete = fmt.Errorf("album page %d could not be read, %d items found so far: %w", page+2, len(photos), fetchErr)
 					break
 				}
 				if len(nextPhotos) == 0 {
@@ -172,8 +181,12 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 				photos = append(photos, nextPhotos...)
 				continueToken = nextToken
 			}
+			if continueToken != "" && incomplete == nil {
+				incomplete = fmt.Errorf("album has more than %d pages; only %d items were read", maxPages+1, len(photos))
+			}
 		} else {
 			client.logger.Warn("Could not determine album mediaKey, pagination skipped")
+			incomplete = fmt.Errorf("album has more items but its key could not be read; only %d items were read", len(photos))
 		}
 	}
 
@@ -181,10 +194,11 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 	photos = deduplicatePhotos(photos)
 
 	return &Album{
-		ID:       finalURL,
-		Title:    title,
-		Photos:   photos,
-		MediaKey: albumMediaKey,
+		ID:         finalURL,
+		Title:      title,
+		Photos:     photos,
+		MediaKey:   albumMediaKey,
+		Incomplete: incomplete,
 	}, nil
 }
 
@@ -992,6 +1006,9 @@ func DownloadMedia(ctx context.Context, client *Client, baseUrl string) ([]byte,
 			if err != nil {
 				return nil, "", false, false, fmt.Errorf("failed to read video response body: %w", err)
 			}
+			if err := checkMediaPayload(videoCt, videoData); err != nil {
+				return nil, "", false, false, err
+			}
 			ext := extensionFromContentType(videoCt)
 			return videoData, ext, true, false, nil
 		}
@@ -1000,6 +1017,9 @@ func DownloadMedia(ctx context.Context, client *Client, baseUrl string) ([]byte,
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, "", false, false, fmt.Errorf("failed to read response body: %w", err)
+	}
+	if err := checkMediaPayload(ct, data); err != nil {
+		return nil, "", false, false, err
 	}
 
 	// If =d is actually a video item, prefer =dv for the original video stream.
@@ -1015,6 +1035,9 @@ func DownloadMedia(ctx context.Context, client *Client, baseUrl string) ([]byte,
 			videoData, err := io.ReadAll(resp2.Body)
 			if err != nil {
 				return nil, "", false, false, fmt.Errorf("failed to read video response body: %w", err)
+			}
+			if err := checkMediaPayload(videoCt, videoData); err != nil {
+				return nil, "", false, false, err
 			}
 			ext := extensionFromContentType(videoCt)
 			return videoData, ext, true, false, nil
@@ -1038,6 +1061,30 @@ func DownloadMedia(ctx context.Context, client *Client, baseUrl string) ([]byte,
 	isVideoFinal := strings.HasPrefix(strings.ToLower(ct), "video/") || isVideoBytes(data)
 	ext := extensionFromContentType(ct)
 	return data, ext, isVideoFinal, false, nil
+}
+
+// checkMediaPayload rejects a 200 response that is not media: an empty body,
+// or an HTML/JSON/XML page such as a consent, sign-in or rate-limit
+// interstitial. Without this check the page is uploaded to Immich as a .jpg,
+// recorded in the dedup state and the real photo is never fetched again.
+func checkMediaPayload(contentType string, data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("download returned an empty body")
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
+	switch {
+	case strings.HasPrefix(ct, "text/"), ct == "application/json", strings.HasSuffix(ct, "+json"),
+		ct == "application/xml", ct == "application/xhtml+xml":
+		return fmt.Errorf("download returned %s instead of media", ct)
+	}
+	if isImageMagicBytes(data) || isVideoMagicBytes(data) {
+		return nil
+	}
+	trimmed := bytes.TrimLeft(data, " \t\r\n\xef\xbb\xbf")
+	if len(trimmed) > 0 && (trimmed[0] == '<' || trimmed[0] == '{' || trimmed[0] == '[') {
+		return fmt.Errorf("download returned a web page instead of media")
+	}
+	return nil
 }
 
 // isVideoBytes reports whether a =d payload is a video container. HEIC, HEIF

@@ -8,7 +8,6 @@ import (
 
 	"warreth.dev/gphotos2immich/pkg/config"
 	"warreth.dev/gphotos2immich/pkg/gphotosweb"
-	"warreth.dev/gphotos2immich/pkg/immich"
 	"warreth.dev/gphotos2immich/pkg/privateimport"
 	"warreth.dev/gphotos2immich/pkg/progress"
 	"warreth.dev/gphotos2immich/pkg/redact"
@@ -24,7 +23,7 @@ var webSourceFor = func(cookiesPath string) privateimport.WebSource {
 // link) through the browser session of the album's import account. It reuses
 // the private import service, so originals are downloaded and items already
 // imported by either the schedule or the Private albums tab are skipped.
-func (a *App) processPrivateAlbum(ctx context.Context, ac config.GooglePhotosConfig, albumCache []immich.Album) albumRunResult {
+func (a *App) processPrivateAlbum(ctx context.Context, ac config.GooglePhotosConfig, cycle *syncCycle) albumRunResult {
 	cfg := a.Config()
 	if cfg == nil {
 		cfg = &config.Config{}
@@ -36,17 +35,14 @@ func (a *App) processPrivateAlbum(ctx context.Context, ac config.GooglePhotosCon
 	logger := a.Logger.With("account", a.accountLabel(ac), "album_ref", redact.Ref(ac.ScheduleKey()))
 	logger.Info("Syncing private Google Photos album", "title", title)
 
-	albumClient := a.immichClientFor(ac)
-	albumID := strings.TrimSpace(ac.ImmichAlbumID)
-	if albumID == "" {
-		// Match an existing Immich album by name; Import creates one if none
-		// matches, exactly like the Private albums tab.
-		for _, album := range albumCache {
-			if strings.EqualFold(strings.TrimSpace(album.AlbumName), title) {
-				albumID = album.Id
-				break
-			}
-		}
+	// The album's own account owns the Immich album and the assets, and the
+	// album is found or created once per cycle, never once per failed run.
+	scope := a.scopeFor(ac)
+	albumID, err := a.resolveAlbumID(ctx, ac, title, cycle, scope, logger)
+	if err != nil {
+		err = fmt.Errorf("private album import: %w", err)
+		progress.FailAlbum(title, err)
+		return albumRunResult{Album: title, Err: err}
 	}
 
 	dataDir := cfg.DataDir
@@ -55,7 +51,7 @@ func (a *App) processPrivateAlbum(ctx context.Context, ac config.GooglePhotosCon
 	}
 	service := &privateimport.Service{
 		Web:         webSourceFor(cfg.WebCookiesFileFor(ac.ImmichAccountID)),
-		Immich:      albumClient,
+		Immich:      scope.client,
 		State:       a.State,
 		Logger:      logger,
 		StagingRoot: filepath.Join(dataDir, "private-staging"),
@@ -65,6 +61,7 @@ func (a *App) processPrivateAlbum(ctx context.Context, ac config.GooglePhotosCon
 		AlbumTitle:      title,
 		ImmichAlbumID:   albumID,
 		ImmichAlbumName: title,
+		StateNamespace:  scope.namespace,
 	})
 }
 

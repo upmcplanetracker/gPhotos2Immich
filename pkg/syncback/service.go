@@ -124,7 +124,6 @@ type Service struct {
 	webStatusAt time.Time
 	webAlbums   []gphotosweb.Album
 	webAlbumsAt time.Time
-	running     map[string]bool
 	logger      *slog.Logger
 	// reuploadWarnOnce keeps a missing browser session from producing the same
 	// warning on every scheduled run.
@@ -153,7 +152,6 @@ func New(opts Options) *Service {
 		immichURL:        strings.TrimSpace(opts.ImmichURL),
 		webFactory:       opts.WebFactory,
 		onUploadComplete: opts.OnUploadComplete,
-		running:          make(map[string]bool),
 		logger:           logger,
 		webClients:       make(map[string]WebClient),
 		webChecks:        make(map[string]webCheck),
@@ -456,11 +454,20 @@ func (s *Service) VerifyURL(ctx context.Context, shareURL string) (AlbumInfo, er
 	return info, nil
 }
 
+// runningAlbums holds the Immich albums with an upload in progress. It is
+// process-wide, not per Service: after a configuration change the app builds a
+// new Service while a manual upload may still run on the old one, and two
+// uploads of one album would race on the shared upload state.
+var (
+	runningMu     sync.Mutex
+	runningAlbums = map[string]bool{}
+)
+
 // Running reports whether an upload for this album is in progress.
 func (s *Service) Running(albumID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.running[albumID]
+	runningMu.Lock()
+	defer runningMu.Unlock()
+	return runningAlbums[albumID]
 }
 
 // StartSchedule runs the backward upload for every album with uploadToGoogle
@@ -556,17 +563,17 @@ func (s *Service) SyncAlbum(ctx context.Context, cfg *config.Config, albumIndex 
 	}
 
 	albumID := gp.ImmichAlbumID
-	s.mu.Lock()
-	if s.running[albumID] {
-		s.mu.Unlock()
+	runningMu.Lock()
+	if runningAlbums[albumID] {
+		runningMu.Unlock()
 		return upload.Summary{}, fmt.Errorf("an upload for this album is already running")
 	}
-	s.running[albumID] = true
-	s.mu.Unlock()
+	runningAlbums[albumID] = true
+	runningMu.Unlock()
 	defer func() {
-		s.mu.Lock()
-		delete(s.running, albumID)
-		s.mu.Unlock()
+		runningMu.Lock()
+		delete(runningAlbums, albumID)
+		runningMu.Unlock()
 	}()
 
 	mapping := upload.AlbumMapping{

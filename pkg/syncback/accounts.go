@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/config"
+	"warreth.dev/gphotos2immich/pkg/fsutil"
 	"warreth.dev/gphotos2immich/pkg/gphotosweb"
 	"warreth.dev/gphotos2immich/pkg/immich"
 	"warreth.dev/gphotos2immich/pkg/upload"
@@ -625,16 +624,8 @@ func (s *Service) testImmichKey(ctx context.Context, apiKey string) (string, str
 // writeCookiesFile stores a browser session atomically with owner-only
 // permissions.
 func writeCookiesFile(path, cookies string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return fmt.Errorf("create browser session directory: %w", err)
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(cookies+"\n"), 0600); err != nil {
-		return fmt.Errorf("write browser session: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("replace browser session: %w", err)
+	if err := fsutil.WriteFileAtomic(path, []byte(cookies+"\n"), 0600); err != nil {
+		return fmt.Errorf("store browser session: %w", err)
 	}
 	return nil
 }

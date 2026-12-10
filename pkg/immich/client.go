@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"warreth.dev/gphotos2immich/pkg/fsutil"
 	"warreth.dev/gphotos2immich/pkg/util"
 )
 
@@ -22,8 +23,11 @@ const (
 	apiMaxRetries    = 3
 	apiRetryDelay    = 2 * time.Second
 	uploadMaxRetries = 3
-	uploadRetryDelay = 3 * time.Second
 )
+
+// uploadRetryDelay is the base delay between upload attempts. It is a
+// variable so tests can shorten it.
+var uploadRetryDelay = 3 * time.Second
 
 // ErrAssetDownloadForbidden reports that the Immich API key lacks the
 // asset.download permission. Immich v3 scopes API keys per action, so a key
@@ -443,25 +447,65 @@ func (c *Client) ListAlbumAssets(ctx context.Context, albumId string) ([]AlbumAs
 	return assets, nil
 }
 
+// CreateAlbum creates an album. Creating is not idempotent, so unlike other
+// calls it is sent once and never retried blindly: when the outcome is unknown
+// (timeout, dropped connection, 5xx), the album list is read back and an album
+// with that exact name created by the failed attempt is returned instead of
+// creating a second one.
 func (c *Client) CreateAlbum(ctx context.Context, name string) (*Album, error) {
 	payload := map[string]string{"albumName": name}
 	jsonPayload, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal create album payload: %w", err)
 	}
-	body, err := c.request(ctx, "POST", "albums", jsonPayload, "")
+	before := time.Now()
+	body, status, err := c.doHTTP(ctx, "POST", "albums", bytes.NewReader(jsonPayload), "")
 	if err != nil {
+		if status >= 400 && status < 500 {
+			// The server rejected the request, so nothing was created.
+			return nil, err
+		}
+		if album, ok := c.findCreatedAlbum(ctx, name, before); ok {
+			return album, nil
+		}
 		return nil, err
 	}
 	var album Album
-	err = json.Unmarshal(body, &album)
-	if err != nil {
-		return nil, err
+	if err := json.Unmarshal(body, &album); err != nil {
+		return nil, fmt.Errorf("parse created album: %w", err)
 	}
 	if album.Id == "" {
 		return nil, fmt.Errorf("created album has no ID (response: %s)", string(body))
 	}
-	return &album, err
+	return &album, nil
+}
+
+// findCreatedAlbum looks for an album named name that a create request whose
+// response was lost may have made. It matches the exact name and, when the
+// server reports it, a creation time no earlier than the request.
+func (c *Client) findCreatedAlbum(ctx context.Context, name string, since time.Time) (*Album, bool) {
+	body, err := c.request(ctx, "GET", "albums", nil, "")
+	if err != nil {
+		return nil, false
+	}
+	var albums []struct {
+		Album
+		CreatedAt time.Time `json:"createdAt"`
+	}
+	if err := json.Unmarshal(body, &albums); err != nil {
+		return nil, false
+	}
+	for _, candidate := range albums {
+		if candidate.AlbumName != name || candidate.Id == "" {
+			continue
+		}
+		if !candidate.CreatedAt.IsZero() && candidate.CreatedAt.Before(since.Add(-time.Minute)) {
+			continue
+		}
+		album := candidate.Album
+		return &album, true
+	}
+	return nil, false
 }
 
 func (c *Client) AddAssetsToAlbum(ctx context.Context, albumId string, assetIds []string) error {
@@ -524,6 +568,10 @@ func (c *Client) UploadAssetFromFile(ctx context.Context, path, filename string,
 
 func (c *Client) uploadWithRetry(ctx context.Context, open func() (io.Reader, error), filename string, createdAt time.Time, description string, livePhotoVideoId string, visibility string) (string, bool, error) {
 	var lastErr error
+	// uncertain is set once an attempt may have reached Immich without us
+	// seeing the answer. A "duplicate" on a later attempt is then most likely
+	// the asset that attempt created, not a pre-existing one.
+	uncertain := false
 	for attempt := 0; attempt <= uploadMaxRetries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return "", false, err
@@ -544,9 +592,16 @@ func (c *Client) uploadWithRetry(ctx context.Context, open func() (io.Reader, er
 			_ = closer.Close()
 		}
 		if uploadErr == nil {
+			if isDup && uncertain {
+				isDup = false
+			}
 			return id, isDup, nil
 		}
 		lastErr = uploadErr
+		var httpErr *HTTPError
+		if !errors.As(uploadErr, &httpErr) || httpErr.StatusCode >= 500 {
+			uncertain = true
+		}
 	}
 	return "", false, fmt.Errorf("upload of %s failed after %d retries: %w", filename, uploadMaxRetries, lastErr)
 }
@@ -797,12 +852,14 @@ func (c *Client) searchAssetsFiltered(ctx context.Context) (*AssetIndex, bool, e
 			}
 		}
 
-		for _, asset := range resp.Assets.Items {
-			index.Add(asset.Id, asset.OriginalFileName, asset.Type, asset.DeviceAssetId)
-			index.Descriptions[asset.Id] = asset.ExifInfo.Description
-		}
+		added := addSearchPage(index, resp.Assets.Items)
 
 		if resp.Assets.NextCursor != nil && *resp.Assets.NextCursor != "" {
+			// A repeated cursor or a page with nothing new means the server
+			// is looping; stop instead of fetching the same page 10,000 times.
+			if *resp.Assets.NextCursor == cursor || added == 0 {
+				break
+			}
 			cursor = *resp.Assets.NextCursor
 			continue
 		}
@@ -815,6 +872,21 @@ func (c *Client) searchAssetsFiltered(ctx context.Context) (*AssetIndex, bool, e
 	}
 
 	return index, true, nil
+}
+
+// addSearchPage adds one search page to index and returns how many assets were
+// new. Assets already in the index are not counted twice.
+func addSearchPage(index *AssetIndex, items []assetSearchItem) int {
+	added := 0
+	for _, asset := range items {
+		if asset.Id == "" || index.IDs[asset.Id] {
+			continue
+		}
+		index.Add(asset.Id, asset.OriginalFileName, asset.Type, asset.DeviceAssetId)
+		index.Descriptions[asset.Id] = asset.ExifInfo.Description
+		added++
+	}
+	return added
 }
 
 // searchAssetsLegacy uses the pre-v3 deviceId filter with page pagination.
@@ -858,9 +930,12 @@ func (c *Client) searchAssetsLegacy(ctx context.Context, deviceId string) (*Asse
 			}
 		}
 
-		for _, asset := range resp.Assets.Items {
-			index.Add(asset.Id, asset.OriginalFileName, asset.Type, asset.DeviceAssetId)
-			index.Descriptions[asset.Id] = asset.ExifInfo.Description
+		added := addSearchPage(index, resp.Assets.Items)
+		// Servers that ignore the page parameter return the same full page
+		// forever. Without this guard the loop never ends and the index grows
+		// until the container runs out of memory.
+		if added == 0 {
+			break
 		}
 
 		nextPageEmpty := resp.Assets.NextPage == nil
@@ -932,22 +1007,10 @@ func (c *Client) DownloadAssetToFile(ctx context.Context, assetID, path string) 
 		return fmt.Errorf("download asset %s returned %s: %s", assetID, resp.Status, detail)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return fmt.Errorf("create download directory: %w", err)
-	}
-	file, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("create download file: %w", err)
-	}
-	_, copyErr := io.Copy(file, resp.Body)
-	closeErr := file.Close()
-	if copyErr != nil {
-		_ = os.Remove(path)
-		return fmt.Errorf("write asset %s: %w", assetID, copyErr)
-	}
-	if closeErr != nil {
-		_ = os.Remove(path)
-		return fmt.Errorf("close asset %s: %w", assetID, closeErr)
+	// Written through a .part file, so a cut-off transfer or a killed
+	// process never leaves a truncated file that gotohp would upload.
+	if _, err := fsutil.CopyToFile(path, resp.Body, 0644); err != nil {
+		return fmt.Errorf("write asset %s: %w", assetID, err)
 	}
 	return nil
 }

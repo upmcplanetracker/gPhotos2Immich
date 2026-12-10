@@ -5,13 +5,16 @@ package privateimport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"warreth.dev/gphotos2immich/pkg/fsutil"
 	"warreth.dev/gphotos2immich/pkg/gphotosweb"
 	"warreth.dev/gphotos2immich/pkg/immich"
 )
@@ -52,6 +55,39 @@ type Request struct {
 	AlbumTitle      string
 	ImmichAlbumID   string
 	ImmichAlbumName string
+	// StateNamespace prefixes the dedup keys. Imports into a second Immich
+	// account use their own namespace, so an item imported for one user is
+	// not skipped for another.
+	StateNamespace string
+}
+
+// ErrAlreadyRunning is returned when the same album is already being imported
+// (for example by the schedule and the Private albums tab at once).
+var ErrAlreadyRunning = errors.New("this private album is already being imported")
+
+// saveEvery is how many imported items are written to the dedup state at a
+// time, so an interrupted run loses at most this many entries.
+const saveEvery = 25
+
+var (
+	runningMu sync.Mutex
+	running   = map[string]bool{}
+)
+
+// claimAlbum marks an album key as being imported. The returned function
+// releases it.
+func claimAlbum(key string) (func(), bool) {
+	runningMu.Lock()
+	defer runningMu.Unlock()
+	if running[key] {
+		return nil, false
+	}
+	running[key] = true
+	return func() {
+		runningMu.Lock()
+		delete(running, key)
+		runningMu.Unlock()
+	}, true
 }
 
 // Summary reports one private import run.
@@ -64,11 +100,12 @@ type Summary struct {
 }
 
 // Import downloads every item in the album and adds it to the target Immich
-// album. Items already imported by this tool are skipped. The state is written
+// album. Items already imported by this tool are skipped. An item is recorded
 // only after the Immich album add succeeds, so a failed add is retried on the
-// next run without losing the item.
-func (s *Service) Import(ctx context.Context, req Request, progress func(Summary)) (Summary, error) {
-	summary := Summary{Album: req.AlbumTitle}
+// next run without losing the item. Recorded items are saved every saveEvery
+// items and when the run ends for any reason, including cancellation.
+func (s *Service) Import(ctx context.Context, req Request, progress func(Summary)) (summary Summary, err error) {
+	summary = Summary{Album: req.AlbumTitle}
 	if s.Web == nil || s.Immich == nil || s.State == nil {
 		return summary, fmt.Errorf("private import is not configured")
 	}
@@ -76,6 +113,18 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 	if albumKey == "" {
 		return summary, fmt.Errorf("album key is required")
 	}
+	release, ok := claimAlbum(req.StateNamespace + albumKey)
+	if !ok {
+		return summary, ErrAlreadyRunning
+	}
+	defer release()
+	defer func() {
+		// Runs on every return, including a cancelled context, so the items
+		// imported so far are not downloaded and uploaded again next time.
+		if saveErr := s.State.Save(); saveErr != nil && err == nil {
+			err = fmt.Errorf("save import state: %w", saveErr)
+		}
+	}()
 	logger := s.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -106,17 +155,19 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 		progress(summary)
 	}
 
-	albumDir := filepath.Join(s.StagingRoot, "private-"+sanitize(albumKey))
-	if err := os.MkdirAll(albumDir, 0755); err != nil {
+	albumDir := filepath.Join(s.StagingRoot, "private-"+sanitize(req.StateNamespace+albumKey))
+	// Files left by a killed run are removed first.
+	if err := fsutil.ResetDir(albumDir, 0755); err != nil {
 		return summary, fmt.Errorf("create staging directory: %w", err)
 	}
 	defer os.RemoveAll(albumDir)
+	sinceSave := 0
 
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return summary, err
 		}
-		stateKey := "gp_private_" + item.Key
+		stateKey := req.StateNamespace + "gp_private_" + item.Key
 		if _, ok := s.State.Get(stateKey); ok {
 			summary.Skipped++
 			if progress != nil {
@@ -183,10 +234,12 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 		if progress != nil {
 			progress(summary)
 		}
-	}
-
-	if err := s.State.Save(); err != nil {
-		return summary, fmt.Errorf("save import state: %w", err)
+		if sinceSave++; sinceSave >= saveEvery {
+			sinceSave = 0
+			if saveErr := s.State.Save(); saveErr != nil {
+				logger.Warn("Could not save the import state; it is retried at the end of the run", "error", saveErr)
+			}
+		}
 	}
 	return summary, nil
 }

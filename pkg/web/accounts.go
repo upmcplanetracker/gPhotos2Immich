@@ -384,13 +384,11 @@ func (s *Server) persistAccounts(accounts []config.AccountMapping) error {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
 
-	existingContent, _ := os.ReadFile(s.configPath)
-	var existingMap map[string]interface{}
-	if len(existingContent) > 0 {
-		_ = json.Unmarshal(existingContent, &existingMap)
-	}
-	if existingMap == nil {
-		existingMap = make(map[string]interface{})
+	// A file that cannot be read or parsed is never replaced: everything
+	// but the account list would be lost.
+	existingMap, cfg, _, err := readConfigDocument(s.configPath)
+	if err != nil {
+		return err
 	}
 
 	normalized := make([]config.AccountMapping, 0, len(accounts))
@@ -398,10 +396,6 @@ func (s *Server) persistAccounts(accounts []config.AccountMapping) error {
 		normalized = append(normalized, config.NormalizeAccount(acc))
 	}
 
-	var cfg config.Config
-	if len(existingContent) > 0 {
-		_ = json.Unmarshal(existingContent, &cfg)
-	}
 	cfg.Accounts = normalized
 	cfg.ApplyDefaults()
 	writeAccountDefaults(existingMap, &cfg)

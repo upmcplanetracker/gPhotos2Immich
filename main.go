@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"warreth.dev/gphotos2immich/pkg/app"
 	"warreth.dev/gphotos2immich/pkg/config"
 	"warreth.dev/gphotos2immich/pkg/discovery"
+	"warreth.dev/gphotos2immich/pkg/fsutil"
 	"warreth.dev/gphotos2immich/pkg/logfmt"
 	"warreth.dev/gphotos2immich/pkg/preflight"
 	"warreth.dev/gphotos2immich/pkg/web"
@@ -23,6 +26,46 @@ import (
 
 // configPath is the configuration file, relative to the working directory.
 const configPath = "config.json"
+
+// configJournalPath holds the complete new config while a bind-mounted
+// config.json is rewritten in place, so a write cut short by a restart can be
+// finished on the next start. It lives in the writable data volume.
+var configJournalPath = filepath.Join("data", "config.json.pending")
+
+// webUIDisabled reports whether DISABLE_WEBUI turns the Web UI off. It accepts
+// the usual boolean spellings (true/false, 1/0, yes/no, on/off, any case); an
+// unrecognized value is an error instead of silently leaving the UI on.
+func webUIDisabled() (bool, error) {
+	value := strings.ToLower(strings.TrimSpace(os.Getenv("DISABLE_WEBUI")))
+	switch value {
+	case "":
+		return false, nil
+	case "yes", "on":
+		return true, nil
+	case "no", "off":
+		return false, nil
+	}
+	disabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("DISABLE_WEBUI must be true or false, got %q", os.Getenv("DISABLE_WEBUI"))
+	}
+	return disabled, nil
+}
+
+// dirWritable reports whether a file can be created in dir.
+func dirWritable(dir string) bool {
+	if err := os.MkdirAll(dir, 0750); err != nil {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".write-test-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	f.Close()
+	os.Remove(name)
+	return true
+}
 
 // webPort returns PORT, defaulting to 8080.
 func webPort() int {
@@ -37,7 +80,9 @@ func webPort() int {
 // the Web UI listens on. With the Web UI disabled there is nothing to probe,
 // so the check passes while the process is alive.
 func healthcheck() int {
-	if os.Getenv("DISABLE_WEBUI") == "true" {
+	if disabled, err := webUIDisabled(); err != nil {
+		return 1
+	} else if disabled {
 		return 0
 	}
 	host := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
@@ -62,10 +107,16 @@ func main() {
 		os.Exit(healthcheck())
 	}
 
-	// Redirect stdout and stderr to our log buffer
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-	os.Stderr = w
+	// Redirect stdout and stderr to our log buffer. If the pipe cannot be
+	// created the process keeps logging straight to the real stdout.
+	r, w, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		w = os.Stdout
+		r = nil
+	} else {
+		os.Stdout = w
+		os.Stderr = w
+	}
 	// Lines from the standard log package get the same timestamp as the app
 	// logger: date, time and UTC offset of the container's TZ.
 	log.SetFlags(0)
@@ -74,6 +125,9 @@ func main() {
 	logDrained := make(chan struct{})
 	go func() {
 		defer close(logDrained)
+		if r == nil {
+			return
+		}
 		buf := make([]byte, 1024)
 		for {
 			n, err := r.Read(buf)
@@ -92,7 +146,9 @@ func main() {
 	// being lost in the pipe when the process ends.
 	fatalf := func(format string, args ...any) {
 		log.Printf(format, args...)
-		_ = w.Close()
+		if r != nil {
+			_ = w.Close()
+		}
 		select {
 		case <-logDrained:
 		case <-time.After(2 * time.Second):
@@ -100,10 +156,46 @@ func main() {
 		os.Exit(1)
 	}
 
-	log.Println(">> gPhotos2Immich <<")
+	// On a normal return (shutdown), close the pipe and let the reader
+	// forward what is left, so the last lines (including any failure to save
+	// state on shutdown) reach the container log.
+	defer func() {
+		if r == nil {
+			return
+		}
+		_ = w.Close()
+		select {
+		case <-logDrained:
+		case <-time.After(2 * time.Second):
+		}
+	}()
 
-	disableWebUI := os.Getenv("DISABLE_WEBUI") == "true"
+	log.Println(">> gPhotos2Immich <<")
+	if pipeErr != nil {
+		log.Printf("Could not capture the log for the Web UI: %v", pipeErr)
+	}
+
+	disableWebUI, err := webUIDisabled()
+	if err != nil {
+		fatalf("%v", err)
+	}
 	port := webPort()
+
+	// Config writes from the Web UI journal through the data volume when the
+	// config file cannot be replaced atomically (single-file bind mount).
+	if dirWritable(filepath.Dir(configJournalPath)) {
+		web.ConfigJournalPath = configJournalPath
+		switch result, err := web.RecoverConfigWrite(configPath); {
+		case err != nil:
+			log.Printf("Could not check for an interrupted config write: %v", err)
+		case result == fsutil.RecoverCompleted:
+			log.Printf("Finished a config write that was interrupted by the last shutdown.")
+		case result == fsutil.RecoverSetAside:
+			log.Printf("Found an unapplied config write from the last shutdown; config.json was not changed. It was kept as %s.unapplied.", configJournalPath)
+		}
+	} else {
+		log.Printf("Warning: %s is not writable, so config writes from the Web UI are not crash-safe when config.json is a single-file mount.", filepath.Dir(configJournalPath))
+	}
 
 	reloadCh := make(chan struct{}, 1)
 
@@ -117,7 +209,13 @@ func main() {
 	// applyConfig re-reads config.json and applies it to the running app, or
 	// asks the main loop to rebuild the app when a connection field changed.
 	// It is shared by the Web UI and album discovery.
+	// applyMu serializes applyConfig. Saves start it in goroutines; without
+	// the lock an older read could be applied after a newer one and leave the
+	// running app on a stale album list.
+	var applyMu sync.Mutex
 	applyConfig := func() {
+		applyMu.Lock()
+		defer applyMu.Unlock()
 		cfg, err := config.ReadConfig(configPath)
 		if err != nil || cfg.Validate() != nil {
 			// Invalid or unreadable configuration cannot be applied live;
@@ -302,12 +400,14 @@ func main() {
 			log.Println("Reloading application...")
 			cancelApp()
 			<-appErrCh // Wait for current instance to shut down gracefully
+			application.Shutdown()
 		case err := <-appErrCh:
+			cancelApp()
+			application.Shutdown()
 			if err != nil {
 				log.Printf("Sync error: %v\n", err)
 				if !disableWebUI {
 					log.Println("Waiting for configuration update...")
-					cancelApp()
 					select {
 					case <-reloadCh:
 						continue
@@ -329,6 +429,7 @@ func main() {
 		case <-rootCtx.Done():
 			cancelApp()
 			<-appErrCh
+			application.Shutdown()
 			return
 		}
 	}

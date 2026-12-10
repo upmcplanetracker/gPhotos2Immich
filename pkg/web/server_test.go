@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -92,46 +91,6 @@ func TestSaveConfigRejectsInvalidConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
 		t.Fatalf("invalid config was written to disk: %v", err)
-	}
-}
-
-func TestWriteConfigFileFallsBackWhenRenameIsBusy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	originalRename := renameFile
-	renameFile = func(_, _ string) error { return syscall.EBUSY }
-	t.Cleanup(func() { renameFile = originalRename })
-
-	if err := writeConfigFile(path, []byte("new")); err != nil {
-		t.Fatalf("writeConfigFile() = %v", err)
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(content) != "new" {
-		t.Fatalf("content = %q, want new", content)
-	}
-}
-
-func TestWriteConfigFileFallsBackWhenTempFileFails(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, []byte("{}"), 0640); err != nil {
-		t.Fatal(err)
-	}
-	old := createTemp
-	createTemp = func(string, string) (*os.File, error) { return nil, syscall.EROFS }
-	t.Cleanup(func() { createTemp = old })
-
-	if err := writeConfigFile(path, []byte(`{"a":1}`)); err != nil {
-		t.Fatalf("read-only rootfs fallback failed: %v", err)
-	}
-	got, _ := os.ReadFile(path)
-	if string(got) != `{"a":1}` {
-		t.Fatalf("content = %s", got)
 	}
 }
 
@@ -316,5 +275,59 @@ func TestLogBufferRedactsSecretSplitAcrossWrites(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), redact.Placeholder) {
 		t.Fatalf("log buffer missing redaction placeholder: %s", buf.String())
+	}
+}
+
+func TestSaveConfigRefusesToReplaceDamagedConfig(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	// A config.json cut short by a crash: replacing it with the form would
+	// drop accounts, credentials and every field the form does not send.
+	damaged := `{"apiURL":"http://immich","accounts":[{"id":"main","immichApiKey":"k"`
+	if err := os.WriteFile(configPath, []byte(damaged), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(configPath)
+	req := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(`{"apiURL":"http://immich","googlePhotos":[]}`))
+	w := httptest.NewRecorder()
+	s.handleConfig(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	got, _ := os.ReadFile(configPath)
+	if string(got) != damaged {
+		t.Fatalf("damaged config was overwritten: %s", got)
+	}
+}
+
+func TestPersistAccountsRefusesToReplaceDamagedConfig(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	damaged := `{"apiURL":"http://immich","googlePhotos":[{"url":"https://photos.app.goo.gl/x"`
+	os.WriteFile(configPath, []byte(damaged), 0644)
+	s := NewServer(configPath)
+	if err := s.persistAccounts(nil); err == nil {
+		t.Fatal("expected an error for a damaged config")
+	}
+	if got, _ := os.ReadFile(configPath); string(got) != damaged {
+		t.Fatalf("damaged config was overwritten: %s", got)
+	}
+}
+
+func TestRecoverConfigWriteFinishesInterruptedWrite(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	old := ConfigJournalPath
+	ConfigJournalPath = filepath.Join(dir, "data", "config.json.pending")
+	t.Cleanup(func() { ConfigJournalPath = old })
+
+	full := `{"apiURL":"http://immich","googlePhotos":[]}`
+	os.MkdirAll(filepath.Dir(ConfigJournalPath), 0700)
+	os.WriteFile(ConfigJournalPath, []byte(full), 0600)
+	os.WriteFile(configPath, []byte(full[:10]), 0644) // killed mid-write
+
+	if _, err := RecoverConfigWrite(configPath); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(configPath); string(got) != full {
+		t.Fatalf("config = %s", got)
 	}
 }

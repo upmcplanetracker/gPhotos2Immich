@@ -297,3 +297,110 @@ func TestManagerCancel(t *testing.T) {
 	}
 	t.Fatal("import did not stop after cancel")
 }
+
+// cancelAfterFirst cancels the run once the first item has been uploaded, the
+// way a container stop interrupts an import.
+type cancelAfterFirst struct {
+	fakeImmich
+	cancel context.CancelFunc
+}
+
+func (c *cancelAfterFirst) AddAssetsToAlbum(ctx context.Context, albumID string, ids []string) error {
+	err := c.fakeImmich.AddAssetsToAlbum(ctx, albumID, ids)
+	c.cancel()
+	return err
+}
+
+func TestImportSavesProgressWhenCancelled(t *testing.T) {
+	items, infos, downloads := testItems()
+	st := &fakeState{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	target := &cancelAfterFirst{cancel: cancel}
+	service := &Service{
+		Web:         &fakeWeb{items: items, infos: infos, downloads: downloads},
+		Immich:      target,
+		State:       st,
+		StagingRoot: t.TempDir(),
+	}
+	_, err := service.Import(ctx, Request{AlbumKey: "K", ImmichAlbumID: "album"}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if st.saved == 0 {
+		t.Fatal("state was not saved after cancellation; the imported item would be redone")
+	}
+	if _, ok := st.values["gp_private_m1"]; !ok {
+		t.Fatalf("state = %v", st.values)
+	}
+}
+
+func TestImportRejectsConcurrentRunOfSameAlbum(t *testing.T) {
+	items, infos, downloads := testItems()
+	block := make(chan struct{})
+	web := &fakeWeb{items: items, infos: infos, downloads: downloads, block: block}
+	service := &Service{Web: web, Immich: &fakeImmich{}, State: &fakeState{}, StagingRoot: t.TempDir()}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.Import(context.Background(), Request{AlbumKey: "K", ImmichAlbumID: "a"}, nil)
+		done <- err
+	}()
+	// Wait until the first run holds the album.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		runningMu.Lock()
+		held := running["K"]
+		runningMu.Unlock()
+		if held || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := service.Import(context.Background(), Request{AlbumKey: "K", ImmichAlbumID: "a"}, nil); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("second run err = %v", err)
+	}
+	// Another account's namespace is a different import.
+	other := &Service{Web: &fakeWeb{}, Immich: &fakeImmich{}, State: &fakeState{}, StagingRoot: t.TempDir()}
+	if _, err := other.Import(context.Background(), Request{AlbumKey: "K", ImmichAlbumID: "a", StateNamespace: "acct:u2/"}, nil); err != nil {
+		t.Fatalf("other namespace err = %v", err)
+	}
+	close(block)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestImportClearsStaleStagingFiles(t *testing.T) {
+	root := t.TempDir()
+	stale := filepath.Join(root, "private-K", "old.download")
+	os.MkdirAll(filepath.Dir(stale), 0755)
+	os.WriteFile(stale, []byte("half"), 0644)
+	service := &Service{Web: &fakeWeb{}, Immich: &fakeImmich{}, State: &fakeState{}, StagingRoot: root}
+	if _, err := service.Import(context.Background(), Request{AlbumKey: "K", ImmichAlbumID: "a"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale staging file survived: %v", err)
+	}
+}
+
+func TestManagerShutdownWaitsForJob(t *testing.T) {
+	items, infos, downloads := testItems()
+	st := &fakeState{}
+	web := &fakeWeb{items: items, infos: infos, downloads: downloads, block: make(chan struct{})}
+	manager := NewManager(&Service{Web: web, Immich: &fakeImmich{}, State: st, StagingRoot: t.TempDir()})
+	if _, err := manager.Start(context.Background(), Request{AlbumKey: "M", ImmichAlbumID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	manager.Shutdown()
+	if manager.Status().Running {
+		t.Fatal("job still running after Shutdown")
+	}
+	if st.saved == 0 {
+		t.Fatal("job did not save before Shutdown returned")
+	}
+	if _, err := manager.Start(context.Background(), Request{AlbumKey: "M"}); err == nil {
+		t.Fatal("a shut-down manager must not start new jobs")
+	}
+}

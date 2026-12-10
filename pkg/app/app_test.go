@@ -447,19 +447,29 @@ func TestResolveAlbumIDCreatesWithGivenClient(t *testing.T) {
 	defer server.Close()
 
 	app := newTestApp(t, server.URL)
-	albumClient := immich.NewClient(server.URL, "album-key", 1)
+	scope := accountScope{client: immich.NewClient(server.URL, "album-key", 1), namespace: "acct:u2/"}
+	cycle := newCycle(app, nil, nil, nil)
+	// The other account's album list is empty, so the album is created.
+	cycle.albums[scope.namespace] = &albumListing{}
 
-	id := app.resolveAlbumID(context.Background(), config.GooglePhotosConfig{}, "Album", nil, app.Logger, albumClient)
-	if id != "new-album" {
-		t.Fatalf("album id = %q", id)
+	id, err := app.resolveAlbumID(context.Background(), config.GooglePhotosConfig{}, "Album", cycle, scope, app.Logger)
+	if err != nil || id != "new-album" {
+		t.Fatalf("album id = %q, err = %v", id, err)
 	}
 	if len(keys) != 1 || keys[0] != "album-key" {
 		t.Fatalf("keys = %#v", keys)
 	}
 
+	// A second entry with the same title in the same cycle reuses it.
+	keys = nil
+	id, err = app.resolveAlbumID(context.Background(), config.GooglePhotosConfig{}, "album", cycle, scope, app.Logger)
+	if err != nil || id != "new-album" || len(keys) != 0 {
+		t.Fatalf("second resolve: id = %q, err = %v, requests = %v", id, err, keys)
+	}
+
 	// A configured album id never calls Immich.
 	keys = nil
-	app.resolveAlbumID(context.Background(), config.GooglePhotosConfig{ImmichAlbumID: "album-9"}, "Album", nil, app.Logger, albumClient)
+	app.resolveAlbumID(context.Background(), config.GooglePhotosConfig{ImmichAlbumID: "album-9"}, "Album", cycle, scope, app.Logger)
 	if len(keys) != 0 {
 		t.Fatalf("keys = %#v", keys)
 	}
@@ -474,15 +484,36 @@ func TestResolveAlbumIDMatchesCaseInsensitively(t *testing.T) {
 	defer server.Close()
 
 	app := newTestApp(t, server.URL)
-	albumClient := immich.NewClient(server.URL, "album-key", 1)
 	cache := []immich.Album{
 		{Id: "album-1", AlbumName: " Summer 2024 "},
 		{Id: "album-2", AlbumName: "Winter"},
 	}
+	cycle := newCycle(app, cache, nil, nil)
 
-	id := app.resolveAlbumID(context.Background(), config.GooglePhotosConfig{}, "summer 2024", cache, app.Logger, albumClient)
-	if id != "album-1" {
-		t.Fatalf("album id = %q, want the cached album", id)
+	id, err := app.resolveAlbumID(context.Background(), config.GooglePhotosConfig{}, "summer 2024", cycle, accountScope{client: app.Client}, app.Logger)
+	if err != nil || id != "album-1" {
+		t.Fatalf("album id = %q, err = %v, want the cached album", id, err)
+	}
+	if requests != 0 {
+		t.Fatalf("requests = %d, want no create call", requests)
+	}
+}
+
+// When the album list could not be read, the album may well exist; creating
+// it anyway made a new duplicate album on every failed cycle.
+func TestResolveAlbumIDNeverCreatesWithoutAlbumList(t *testing.T) {
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Write([]byte(`{"id":"dup","albumName":"Trip"}`))
+	}))
+	defer server.Close()
+
+	app := newTestApp(t, server.URL)
+	cycle := newCycle(app, nil, errors.New("immich is restarting"), nil)
+	id, err := app.resolveAlbumID(context.Background(), config.GooglePhotosConfig{}, "Trip", cycle, accountScope{client: app.Client}, app.Logger)
+	if err == nil || id != "" {
+		t.Fatalf("id = %q, err = %v", id, err)
 	}
 	if requests != 0 {
 		t.Fatalf("requests = %d, want no create call", requests)
