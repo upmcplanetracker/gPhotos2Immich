@@ -39,4 +39,4 @@ AGPL-3.0, same as upstream. See [LICENSE](LICENSE).
 
 ## Hobby project
 
-I'm a hobbyist. This isn't meant for sale, and I never intend to make money from this fork.
+I'm a hobbyist. This isn't meant for sale, and I never intend to make money from this fork. No thanks needed: I'm not doing this for attention.
