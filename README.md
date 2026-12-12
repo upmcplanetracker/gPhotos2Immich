@@ -36,3 +36,7 @@ Image: `ghcr.io/upmcplanetracker/gphotos2immich:latest` (`linux/amd64` only).
 ## License
 
 AGPL-3.0, same as upstream. See [LICENSE](LICENSE).
+
+## Hobby project
+
+I'm a hobbyist. This isn't meant for sale, and I never intend to make money from this fork.
