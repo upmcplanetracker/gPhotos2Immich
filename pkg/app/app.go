@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/config"
@@ -46,6 +47,9 @@ type App struct {
 	pending  *pendingDescriptions
 	configCh chan struct{}
 	cfgMu    sync.RWMutex
+	// nextSync is when the sync loop next runs an album, for the heartbeat.
+	// Zero while a cycle runs or when nothing is scheduled.
+	nextSync atomic.Pointer[time.Time]
 	// logLevel is the Logger's level; UpdateConfig switches it when the
 	// debug option changes.
 	logLevel *slog.LevelVar
@@ -297,6 +301,29 @@ func (a *App) StartSyncBack(ctx context.Context) {
 		return
 	}
 	a.SyncBack.StartSchedule(ctx, a.Config, 15*time.Minute)
+}
+
+// NextSync returns when the sync loop next runs an album. It is zero while a
+// cycle is running and when no album is scheduled.
+func (a *App) NextSync() time.Time {
+	if a == nil {
+		return time.Time{}
+	}
+	if next := a.nextSync.Load(); next != nil {
+		return *next
+	}
+	return time.Time{}
+}
+
+// earliestRun returns the soonest time in a schedule, or zero when empty.
+func earliestRun(schedule map[string]time.Time) time.Time {
+	var earliest time.Time
+	for _, next := range schedule {
+		if earliest.IsZero() || next.Before(earliest) {
+			earliest = next
+		}
+	}
+	return earliest
 }
 
 // TriggerSync requests an immediate sync of all albums outside the schedule
@@ -656,6 +683,7 @@ func (a *App) Run(ctx context.Context) error {
 		due, earliest = a.skipBlockedAlbums(due, nextRun, earliest)
 
 		if len(due) > 0 {
+			a.nextSync.Store(nil)
 			progress.BeginCycle(len(due))
 			// Fetch album list and global assets from Immich once per sync cycle
 			albumCache, albumsErr := a.Client.GetAlbums(ctx)
@@ -756,6 +784,9 @@ func (a *App) Run(ctx context.Context) error {
 		if waitDuration < time.Second {
 			waitDuration = time.Second
 		}
+		// Not `earliest`: that is capped at 24h to bound the wait.
+		next := earliestRun(nextRun)
+		a.nextSync.Store(&next)
 		a.Logger.Debug("Waiting for next sync cycle", "wait", waitDuration.Round(time.Second))
 
 		select {

@@ -65,3 +65,12 @@ monotonic time, persisted times are RFC 3339. Documented in the PR, no change.
 read-only root, `cap_drop ALL`, no-new-privileges, tmpfs `/tmp`, localhost port, same env, health check, restart,
 stop timeout via `PodmanArgs=--stop-timeout=50` so it also loads on Podman 4.x, where `StopTimeout=` is rejected).
 Checked with `quadlet -dryrun -user` (Podman 4.9.3).
+
+---
+
+# Plan: idle log heartbeat
+
+- Trigger: nothing written to the log for 1 h. Every line passes through the stdout pipe in `main`, so the timer resets there.
+- Line: `time=… msg="Heartbeat" quiet_for=…`, plus time and countdown for each active schedule: album sync, backward upload check, album discovery scan. `next_check=none` when nothing is scheduled.
+- New `pkg/heartbeat`; `NextSync` / `NextCheck` / `NextScan` accessors on app, syncback, discovery.
+- No new config option.
