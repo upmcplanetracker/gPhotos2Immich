@@ -18,3 +18,10 @@
       only checked with `quadlet -dryrun`).
 - [ ] Multi-account import against real Immich: an album with an import owner lands in that user's library and album.
 - [ ] Toolchain: tests ran on Go 1.24 with a temporary `go 1.24` modfile (Go 1.25 could not be downloaded here); CI uses 1.25.
+
+# Tasks: idle log heartbeat
+
+- [x] H1. `pkg/heartbeat` + tests
+- [x] H2. Next-run accessors (app, syncback, discovery) + tests
+- [x] H3. Wire into `main.go`; document in `docs/SETUP.md`
+- [x] H4. Verify: gofmt, vet, tests, race, live run

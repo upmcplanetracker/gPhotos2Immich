@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/config"
@@ -107,6 +108,9 @@ type WebClientFactory func(cookiesPath string) WebClient
 
 // Service coordinates the sync-back feature.
 type Service struct {
+	// scheduleStart is set once StartSchedule runs.
+	scheduleStart atomic.Pointer[schedule]
+
 	Google   gphotos.Client
 	Resolver AlbumResolver
 	Albums   ImmichAlbums
@@ -483,6 +487,7 @@ func (s *Service) StartSchedule(ctx context.Context, cfgFn func() *config.Config
 		interval = 15 * time.Minute
 	}
 	go func() {
+		s.scheduleStart.Store(&schedule{start: time.Now(), interval: interval})
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -517,6 +522,36 @@ func (s *Service) StartSchedule(ctx context.Context, cfgFn func() *config.Config
 			}
 		}
 	}()
+}
+
+// schedule is the fixed tick pattern of the backward upload schedule.
+type schedule struct {
+	start    time.Time
+	interval time.Duration
+}
+
+// next returns the first tick after now.
+func (p schedule) next(now time.Time) time.Time {
+	ticks := now.Sub(p.start)/p.interval + 1
+	return p.start.Add(ticks * p.interval)
+}
+
+// NextCheck returns when the backward upload schedule next looks for new
+// assets. It is zero when the schedule is not running or has nothing to do.
+func (s *Service) NextCheck(cfg *config.Config) time.Time {
+	if s == nil || cfg == nil || !cfg.GoogleUpload.Enabled {
+		return time.Time{}
+	}
+	p := s.scheduleStart.Load()
+	if p == nil {
+		return time.Time{}
+	}
+	for _, gp := range cfg.GooglePhotos {
+		if gp.UploadToGoogle && gp.ImmichAlbumID != "" {
+			return p.next(time.Now())
+		}
+	}
+	return time.Time{}
 }
 
 // SyncAlbum uploads new assets for one configured album.

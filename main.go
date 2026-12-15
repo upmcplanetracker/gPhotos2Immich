@@ -19,8 +19,10 @@ import (
 	"warreth.dev/gphotos2immich/pkg/config"
 	"warreth.dev/gphotos2immich/pkg/discovery"
 	"warreth.dev/gphotos2immich/pkg/fsutil"
+	"warreth.dev/gphotos2immich/pkg/heartbeat"
 	"warreth.dev/gphotos2immich/pkg/logfmt"
 	"warreth.dev/gphotos2immich/pkg/preflight"
+	"warreth.dev/gphotos2immich/pkg/progress"
 	"warreth.dev/gphotos2immich/pkg/web"
 )
 
@@ -122,6 +124,10 @@ func main() {
 	log.SetFlags(0)
 	log.SetOutput(logfmt.PrefixWriter{W: w})
 
+	// Every log line passes through the pipe, so reading it is what resets
+	// the heartbeat's quiet period.
+	beat := &heartbeat.Monitor{Log: func(line string) { log.Println(line) }}
+
 	logDrained := make(chan struct{})
 	go func() {
 		defer close(logDrained)
@@ -132,6 +138,7 @@ func main() {
 		for {
 			n, err := r.Read(buf)
 			if n > 0 {
+				beat.Touch()
 				web.GlobalLogBuffer.Write(buf[:n])
 			}
 			if err != nil {
@@ -330,6 +337,28 @@ func main() {
 		Logger:  slog.Default(),
 	}
 	go albumDiscovery.Run(rootCtx)
+
+	beat.Checks = func() []heartbeat.Check {
+		currentAppMu.RLock()
+		appl := currentApp
+		currentAppMu.RUnlock()
+		checks := []heartbeat.Check{{Name: "next_album_scan", At: albumDiscovery.NextScan()}}
+		if appl != nil {
+			checks = append([]heartbeat.Check{
+				{Name: "next_sync", At: appl.NextSync()},
+				{Name: "next_upload_check", At: appl.SyncBack.NextCheck(appl.Config())},
+			}, checks...)
+		}
+		// A running cycle has no next time yet.
+		if progress.CurrentSnapshot().Running {
+			checks = append(checks, heartbeat.Check{Name: "sync", State: "running"})
+		}
+		return checks
+	}
+	// Without the pipe there is no way to see other output, so no heartbeat.
+	if r != nil {
+		go beat.Run(rootCtx)
+	}
 
 	for {
 		cfg, err := config.ReadConfig(configPath)

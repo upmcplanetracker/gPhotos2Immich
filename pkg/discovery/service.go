@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/config"
@@ -60,6 +61,17 @@ type Service struct {
 	Logger  *slog.Logger
 
 	mu sync.Mutex
+	// nextScan is separate from mu, which is held for a whole scan.
+	nextScan atomic.Pointer[time.Time]
+}
+
+// NextScan returns when the next scan is due, or zero while discovery is
+// disabled or has not scanned yet.
+func (s *Service) NextScan() time.Time {
+	if next := s.nextScan.Load(); next != nil {
+		return *next
+	}
+	return time.Time{}
 }
 
 // Result reports one scan.
@@ -92,6 +104,10 @@ func (s *Service) Run(ctx context.Context) {
 				lastScan = time.Now()
 				lastAccount = account
 			}
+			next := lastScan.Add(cfg.AlbumDiscovery.EffectiveInterval())
+			s.nextScan.Store(&next)
+		} else {
+			s.nextScan.Store(nil)
 		}
 		select {
 		case <-ctx.Done():
