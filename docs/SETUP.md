@@ -131,7 +131,7 @@ time=2026-12-02T11:41:30-05:00 msg="Sync cycle finished" accounts=2 albums=3 alb
 
 **Normal logging (the default)** shows a few lines per album and sync: which album is syncing, how many photos it found, a `Sync finished added=… skipped=… failed=…` summary, the per-account totals and the next scheduled run. Preflight results, warnings, errors and failed Web UI logins are always logged.
 
-**Heartbeat.** After an hour with nothing logged, one line shows the app is alive, with the time of each scheduled job and how long until it runs. Jobs that are off are left out, a sync in progress shows `sync=running`, and `next_check=none` means nothing is scheduled.
+**Heartbeat.** After `LOG_HEARTBEAT_MINUTES` (default `60`, `0` = off) with nothing logged, one line shows the app is alive, with the time of each scheduled job and how long until it runs. Jobs that are off are left out, a sync in progress shows `sync=running`, and `next_check=none` means nothing is scheduled.
 
 ```
 time=2026-12-14T19:00:00-05:00 msg="Heartbeat" quiet_for=1h0m0s next_sync=2026-12-14T22:30:00-05:00 next_sync_in=3h30m0s next_album_scan=2026-12-15T00:00:00-05:00 next_album_scan_in=5h0m0s

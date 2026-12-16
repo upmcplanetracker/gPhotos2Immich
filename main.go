@@ -109,6 +109,12 @@ func main() {
 		os.Exit(healthcheck())
 	}
 
+	quiet, err := heartbeat.ParseMinutes(os.Getenv("LOG_HEARTBEAT_MINUTES"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
 	// Redirect stdout and stderr to our log buffer. If the pipe cannot be
 	// created the process keeps logging straight to the real stdout.
 	r, w, pipeErr := os.Pipe()
@@ -126,7 +132,7 @@ func main() {
 
 	// Every log line passes through the pipe, so reading it is what resets
 	// the heartbeat's quiet period.
-	beat := &heartbeat.Monitor{Log: func(line string) { log.Println(line) }}
+	beat := &heartbeat.Monitor{After: quiet, Log: func(line string) { log.Println(line) }}
 
 	logDrained := make(chan struct{})
 	go func() {
@@ -356,7 +362,7 @@ func main() {
 		return checks
 	}
 	// Without the pipe there is no way to see other output, so no heartbeat.
-	if r != nil {
+	if r != nil && quiet > 0 {
 		go beat.Run(rootCtx)
 	}
 

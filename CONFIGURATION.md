@@ -13,6 +13,7 @@ The `IMMICH_API_KEY` and `IMMICH_API_URL` environment variables override the cor
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `8080` | Web UI port. |
+| `LOG_HEARTBEAT_MINUTES` | `60` | Minutes without log output before a `Heartbeat` line shows the next scheduled jobs. `0` turns it off. |
 | `LISTEN_ADDR` | all interfaces | Address the Web UI binds to, e.g. `127.0.0.1` or a LAN IP. Combined with `PORT`. |
 | `WEBUI_PASSWORD` | none | Enables HTTP Basic authentication for every route except `GET /healthz`. Without it the Web UI is open and a warning is logged at startup. |
 | `WEBUI_PASSWORD_FILE` | none | Reads the password from a file (a Podman or Docker secret). Wins over `WEBUI_PASSWORD`. A trailing newline is ignored. |

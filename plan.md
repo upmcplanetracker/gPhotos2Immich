@@ -74,3 +74,7 @@ Checked with `quadlet -dryrun -user` (Podman 4.9.3).
 - Line: `time=… msg="Heartbeat" quiet_for=…`, plus time and countdown for each active schedule: album sync, backward upload check, album discovery scan. `next_check=none` when nothing is scheduled.
 - New `pkg/heartbeat`; `NextSync` / `NextCheck` / `NextScan` accessors on app, syncback, discovery.
 - No new config option.
+
+## Configurable log heartbeat (Dec 2026)
+
+`LOG_HEARTBEAT_MINUTES` (default 60, 0 = off) replaces the fixed 1 h quiet period. Non-integers stop startup.
