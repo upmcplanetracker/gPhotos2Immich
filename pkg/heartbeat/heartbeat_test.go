@@ -51,3 +51,24 @@ func TestDue(t *testing.T) {
 		t.Fatalf("wait after heartbeat = %s", wait)
 	}
 }
+
+func TestParseMinutes(t *testing.T) {
+	for in, want := range map[string]time.Duration{"": Quiet, "0": 0, " 15 ": 15 * time.Minute} {
+		if got, err := ParseMinutes(in); err != nil || got != want {
+			t.Errorf("ParseMinutes(%q) = %s, %v; want %s", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"-1", "1.5", "1h"} {
+		if _, err := ParseMinutes(in); err == nil {
+			t.Errorf("ParseMinutes(%q): want an error", in)
+		}
+	}
+}
+
+func TestDueCustomAfter(t *testing.T) {
+	m := &Monitor{After: 15 * time.Minute}
+	start := time.Now()
+	if _, wait := m.due(start); wait != 15*time.Minute {
+		t.Fatalf("wait = %s, want 15m", wait)
+	}
+}

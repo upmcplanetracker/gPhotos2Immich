@@ -25,3 +25,7 @@
 - [x] H2. Next-run accessors (app, syncback, discovery) + tests
 - [x] H3. Wire into `main.go`; document in `docs/SETUP.md`
 - [x] H4. Verify: gofmt, vet, tests, race, live run
+
+## Configurable log heartbeat (Dec 2026)
+
+- [x] Env var, tests, docs

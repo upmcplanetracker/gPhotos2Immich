@@ -5,6 +5,7 @@ package heartbeat
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -12,8 +13,23 @@ import (
 	"warreth.dev/gphotos2immich/pkg/logfmt"
 )
 
-// Quiet is how long the log must be silent before a heartbeat is written.
+// Quiet is the default for how long the log must be silent before a heartbeat
+// is written.
 const Quiet = time.Hour
+
+// ParseMinutes reads LOG_HEARTBEAT_MINUTES: empty means Quiet and 0 turns the
+// heartbeat off (a zero duration).
+func ParseMinutes(value string) (time.Duration, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return Quiet, nil
+	}
+	minutes, err := strconv.ParseUint(value, 10, 31)
+	if err != nil {
+		return 0, fmt.Errorf("LOG_HEARTBEAT_MINUTES must be a whole number of minutes (0 = off), got %q", value)
+	}
+	return time.Duration(minutes) * time.Minute, nil
+}
 
 // Check is one scheduled job: the time it next runs, or a State such as
 // "running". With neither, the job is left out of the heartbeat.
@@ -23,8 +39,10 @@ type Check struct {
 	State string
 }
 
-// Monitor writes a heartbeat after Quiet without any other log output.
+// Monitor writes a heartbeat after After without any other log output.
 type Monitor struct {
+	// After is the quiet period; zero means Quiet.
+	After time.Duration
 	// Checks returns the scheduled jobs at the time of a heartbeat.
 	Checks func() []Check
 	// Log writes one line; the caller adds the timestamp.
@@ -50,8 +68,12 @@ func (m *Monitor) due(now time.Time) (quiet, wait time.Duration) {
 		m.last = now
 	}
 	quiet = now.Sub(m.last)
-	if quiet < Quiet {
-		return quiet, Quiet - quiet
+	after := m.After
+	if after <= 0 {
+		after = Quiet
+	}
+	if quiet < after {
+		return quiet, after - quiet
 	}
 	m.last = now
 	return quiet, 0
