@@ -8,7 +8,7 @@
 #     /app/config.json need to be writable
 #   - built-in health check through `gphotos2immich healthcheck`
 
-FROM golang:1.26-alpine3.22 AS builder
+FROM golang:1.26-alpine3.25 AS builder
 
 WORKDIR /src
 COPY go.mod go.sum* ./
@@ -17,15 +17,22 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -trimpath -ldflags="-s -w -buildid=" -o /out/gphotos2immich .
 
-# The optional Immich -> Google Photos uploader. Pinned and checksum-verified.
-FROM alpine:3.25 AS gotohp
+# The optional Immich -> Google Photos uploader, built from the pinned upstream
+# tag with a current Go toolchain. The prebuilt release binary embeds an older
+# Go standard library with HIGH findings that upstream has not yet rebuilt.
+# Same flags as upstream's Linux CLI release build.
+FROM golang:1.27-alpine3.25 AS gotohp
 
-ARG GOTOHP_VERSION=v0.11.0
-ARG GOTOHP_SHA256=945021d5dbc36a96f53121eb4f907ace39d9457cea1b43107ed1986441b29030
+ARG GOTOHP_VERSION=v0.11.1
+ARG GOTOHP_COMMIT=1ca29b157a286f0910b05c5f41c93c156b3340f3
 
-RUN apk add --no-cache wget \
-    && wget -q -O /gotohp-cli "https://github.com/xob0t/gotohp/releases/download/${GOTOHP_VERSION}/gotohp-cli_amd64" \
-    && echo "${GOTOHP_SHA256}  /gotohp-cli" | sha256sum -c -
+# Tags can move, so the checkout is verified against the commit it must be.
+RUN apk add --no-cache git \
+    && git clone --quiet --depth 1 --branch "${GOTOHP_VERSION}" https://github.com/xob0t/gotohp /src \
+    && test "$(git -C /src rev-parse HEAD)" = "${GOTOHP_COMMIT}"
+WORKDIR /src
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    go build -tags cli -trimpath -buildvcs=false -ldflags="-w -s" -o /gotohp-cli .
 
 FROM alpine:3.25
 
@@ -34,7 +41,9 @@ LABEL org.opencontainers.image.title="gPhotos2Immich" \
       org.opencontainers.image.source="https://github.com/upmcplanetracker/gPhotos2Immich" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
-RUN apk --no-cache add ca-certificates tzdata \
+# apk upgrade first: pulls the fixed busybox (CVE-2026-124747) ahead of the base image's rebuild.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates tzdata \
     && addgroup -g 1000 app \
     && adduser -u 1000 -G app -D -H -h /app/data -s /sbin/nologin app \
     && mkdir -p /app/data \
