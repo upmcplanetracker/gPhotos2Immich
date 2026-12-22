@@ -87,6 +87,10 @@ func SecurityFromEnv() (Security, error) {
 			return sec, fmt.Errorf("read WEBUI_PASSWORD_FILE: %w", err)
 		}
 		sec.Password = strings.TrimRight(string(data), "\r\n")
+		if strings.TrimSpace(sec.Password) == "" {
+			// An empty secret would silently turn the login off.
+			return sec, fmt.Errorf("WEBUI_PASSWORD_FILE %s is empty", path)
+		}
 	}
 	return sec, nil
 }

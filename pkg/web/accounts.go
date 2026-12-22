@@ -59,7 +59,9 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
+		s.accountsMu.Lock()
 		s.migrateLegacyPrimary(ctx)
+		s.accountsMu.Unlock()
 		json.NewEncoder(w).Encode(accountsResponse(ctx, sb, s.configPath))
 
 	case http.MethodPost:
@@ -74,6 +76,8 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 		defer cancel()
+		s.accountsMu.Lock()
+		defer s.accountsMu.Unlock()
 
 		saved, err := sb.SaveAccount(ctx, in)
 		if err != nil {
@@ -103,6 +107,8 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
+		s.accountsMu.Lock()
+		defer s.accountsMu.Unlock()
 
 		if err := sb.DeleteAccount(ctx, id); err != nil {
 			status := http.StatusBadRequest
@@ -168,8 +174,9 @@ func (s *Server) migrateLegacyPrimary(ctx context.Context) {
 			ImmichAPIKey: key,
 		}))
 	}
-	if s.SyncBack != nil {
-		status := s.SyncBack.Account()
+	sb := s.syncBack()
+	if sb != nil {
+		status := sb.Account()
 		if status.Connected && strings.TrimSpace(status.Email) != "" {
 			for i := range accounts {
 				if strings.EqualFold(accounts[i].ImmichUserID, id) && strings.TrimSpace(accounts[i].GoogleEmail) == "" {
@@ -181,8 +188,8 @@ func (s *Server) migrateLegacyPrimary(ctx context.Context) {
 	if err := s.persistAccounts(accounts); err != nil {
 		return
 	}
-	if s.SyncBack != nil {
-		s.SyncBack.SetAccounts(accounts, cfg.GoogleUpload.StrictAccountMatching)
+	if sb != nil {
+		sb.SetAccounts(accounts, cfg.GoogleUpload.StrictAccountMatching)
 	}
 	s.notifyConfigChange()
 }

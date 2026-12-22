@@ -211,7 +211,9 @@ func (s *Server) handleGoogleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	// Detached from the request: a closed browser tab or a reverse proxy
+	// timeout (100 s on Cloudflare) must not kill an upload half way.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
 	defer cancel()
 
 	summary, err := sb.SyncAlbum(ctx, cfg, body.AlbumIndex, body.MediaKey)

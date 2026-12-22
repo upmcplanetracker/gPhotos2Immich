@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/config"
+	"warreth.dev/gphotos2immich/pkg/fsutil"
 	"warreth.dev/gphotos2immich/pkg/googlephotos"
 	"warreth.dev/gphotos2immich/pkg/gphotosweb"
 	"warreth.dev/gphotos2immich/pkg/immich"
@@ -47,6 +49,13 @@ type App struct {
 	pending  *pendingDescriptions
 	configCh chan struct{}
 	cfgMu    sync.RWMutex
+	// spoolDir holds videos on their way from Google to Immich. Run sets it;
+	// while empty, videos are held in memory.
+	spoolDir string
+	// sidecarMisses counts, per item, how often its motion video could not
+	// be fetched (see retryMotionVideo).
+	sidecarMu     sync.Mutex
+	sidecarMisses map[string]int
 	// nextSync is when the sync loop next runs an album, for the heartbeat.
 	// Zero while a cycle runs or when nothing is scheduled.
 	nextSync atomic.Pointer[time.Time]
@@ -116,6 +125,9 @@ func New(cfg *config.Config) (*App, error) {
 		}
 	}
 	logger.Info("Loaded persistent dedup state", "entries", syncState.Count())
+	if removed := fsutil.RemoveStaleTemp(dataDir, time.Hour); removed > 0 {
+		logger.Info("Removed temporary files left by an interrupted write", "files", removed)
+	}
 	pending, movedPending, err := sharedPendingDescriptions(filepath.Join(dataDir, "pending-descriptions.json"))
 	if err != nil {
 		logger.Warn("Pending description updates could not be loaded", "moved_to", movedPending, "error", err)
@@ -140,9 +152,12 @@ func New(cfg *config.Config) (*App, error) {
 	application.PrivateImport = privateimport.NewManager(&privateimport.Service{
 		Web:         webClient,
 		Immich:      client,
-		State:       syncState,
+		State:       importState{SyncState: syncState, pending: pending},
 		Logger:      logger,
 		StagingRoot: filepath.Join(dataDir, "private-staging"),
+		OnUploaded: func(assetID, description string, duplicate bool) {
+			application.queueUploadDescription("", assetID, description, duplicate)
+		},
 	})
 	return application, nil
 }
@@ -348,7 +363,8 @@ func (a *App) queueDescription(update descriptionUpdate) {
 	select {
 	case a.descriptionCh <- update:
 	default:
-		a.Logger.Warn("Description update queue is full; it stays queued on disk for the next start", "asset_id", update.assetID)
+		a.Logger.Debug("Description update queue is full; retried by the next sync", "asset_id", update.assetID)
+		a.pending.markFailed(update.record())
 	}
 }
 
@@ -360,6 +376,12 @@ func (a *App) requeuePendingDescriptions() {
 		return
 	}
 	a.Logger.Info("Resuming description updates from the previous run", "count", len(items))
+	a.enqueueDescriptions(items)
+}
+
+// enqueueDescriptions hands recorded updates to the workers. What does not fit
+// in the queue is retried by the next sync.
+func (a *App) enqueueDescriptions(items []pendingDescription) {
 	for _, item := range items {
 		update := descriptionUpdate{
 			assetID:         item.AssetID,
@@ -371,7 +393,7 @@ func (a *App) requeuePendingDescriptions() {
 		select {
 		case a.descriptionCh <- update:
 		default:
-			return
+			a.pending.markFailed(item)
 		}
 	}
 }
@@ -395,6 +417,8 @@ func (a *App) descriptionWorker(ctx context.Context) {
 		case update := <-a.descriptionCh:
 			if a.applyDescriptionUpdate(ctx, update) {
 				a.pending.done(update.record())
+			} else {
+				a.pending.markFailed(update.record())
 			}
 		}
 	}
@@ -419,7 +443,7 @@ func (a *App) applyDescriptionUpdate(ctx context.Context, update descriptionUpda
 				break
 			}
 			var httpErr *immich.HTTPError
-			if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+			if errors.As(err, &httpErr) && assetGone(httpErr) {
 				return true
 			}
 			if time.Now().After(deadline) {
@@ -451,15 +475,45 @@ func (a *App) applyDescriptionUpdate(ctx context.Context, update descriptionUpda
 			return true
 		}
 		var httpErr *immich.HTTPError
-		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+		if errors.As(err, &httpErr) && assetGone(httpErr) {
+			a.Logger.Debug("Asset is no longer available; dropping its description update", "asset_id", update.assetID, "error", err)
 			return true
 		}
 		if ctx.Err() == nil {
-			a.Logger.Warn("Failed to update asset description; retried on the next start", "asset_id", update.assetID, "error", err)
+			a.Logger.Warn("Failed to update asset description; retried by the next sync", "asset_id", update.assetID, "error", err)
 		}
 		return false
 	}
 	return true
+}
+
+// assetGone reports whether Immich says an asset does not exist. It answers
+// 400 ("Not found or no asset.update access") rather than 404 for that.
+func assetGone(err *immich.HTTPError) bool {
+	return err.StatusCode == http.StatusNotFound || err.StatusCode == http.StatusBadRequest
+}
+
+// importState is the dedup state of a private import. Its Save writes the
+// queued description updates first: once an item is in the saved dedup state
+// it is never uploaded again, so an update lost after that is lost for good.
+type importState struct {
+	*state.SyncState
+	pending *pendingDescriptions
+}
+
+func (s importState) Save() error {
+	return errors.Join(s.pending.save(), s.SyncState.Save())
+}
+
+// saveProgress persists the queued description updates and the dedup state, in
+// that order (see importState).
+func (a *App) saveProgress(logger *slog.Logger) {
+	if err := a.pending.save(); err != nil {
+		logger.Warn("Could not save queued description updates", "error", err)
+	}
+	if err := a.State.Save(); err != nil {
+		logger.Warn("Failed to save dedup state", "error", err)
+	}
 }
 
 func (a *App) queueUploadDescription(account, assetID, description string, isDup bool) {
@@ -612,13 +666,24 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	a.requeuePendingDescriptions()
 
+	// Videos left by a killed run are never picked up again.
+	dataDir := cfg.DataDir
+	if dataDir == "" {
+		dataDir = "./data"
+	}
+	spoolDir := filepath.Join(dataDir, "import-staging")
+	if err := fsutil.ResetDir(spoolDir, 0755); err != nil {
+		a.Logger.Warn("Videos are downloaded into memory because the staging directory is not usable", "error", err)
+	} else {
+		a.spoolDir = spoolDir
+	}
+
 	// Initialize schedule - all albums due immediately
 	nextRun := make(map[string]time.Time)
-	intervals := make(map[string]string, len(cfg.GooglePhotos))
+	intervals := scheduleIntervals(cfg.GooglePhotos)
 	nowStart := time.Now()
 	for _, ac := range cfg.GooglePhotos {
 		nextRun[ac.ScheduleKey()] = nowStart
-		intervals[ac.ScheduleKey()] = ac.SyncInterval
 	}
 	progress.SetScheduleTimes(time.Time{}, nowStart)
 
@@ -637,25 +702,23 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		// Pick up albums and intervals saved while the app was running. New
 		// albums run immediately; removed albums stop being scheduled.
-		current := make(map[string]bool, len(cfg.GooglePhotos))
-		for _, ac := range cfg.GooglePhotos {
-			current[ac.ScheduleKey()] = true
-			if _, ok := nextRun[ac.ScheduleKey()]; !ok {
-				nextRun[ac.ScheduleKey()] = time.Now()
+		currentIntervals := scheduleIntervals(cfg.GooglePhotos)
+		for key, interval := range currentIntervals {
+			if _, ok := nextRun[key]; !ok {
+				nextRun[key] = time.Now()
 			}
-			if previous, ok := intervals[ac.ScheduleKey()]; ok && previous != ac.SyncInterval {
+			if previous, ok := intervals[key]; ok && previous != interval {
 				// The interval changed while the app was running. Run the album
 				// now and apply the new interval from this completion.
-				nextRun[ac.ScheduleKey()] = time.Now()
-			}
-			intervals[ac.ScheduleKey()] = ac.SyncInterval
-		}
-		for url := range nextRun {
-			if !current[url] {
-				delete(nextRun, url)
-				delete(intervals, url)
+				nextRun[key] = time.Now()
 			}
 		}
+		for key := range nextRun {
+			if _, ok := currentIntervals[key]; !ok {
+				delete(nextRun, key)
+			}
+		}
+		intervals = currentIntervals
 		// Albums a newer preflight run cleared sync now instead of waiting
 		// out the interval they were rescheduled to when skipped.
 		for _, key := range a.takeUnblocked() {
@@ -680,6 +743,7 @@ func (a *App) Run(ctx context.Context) error {
 				earliest = nextRun[ac.ScheduleKey()]
 			}
 		}
+		a.recheckBlockedAlbums(ctx, due, nextRun)
 		due, earliest = a.skipBlockedAlbums(due, nextRun, earliest)
 
 		if len(due) > 0 {
@@ -764,10 +828,20 @@ func (a *App) Run(ctx context.Context) error {
 			}
 
 			// Schedule next runs and record completion
+			a.enqueueDescriptions(a.pending.takeFailed())
 			nowCompleted := time.Now()
 			nextEarliest := nowCompleted.Add(24 * time.Hour)
 			for _, ac := range due {
-				nextRun[ac.ScheduleKey()] = nowCompleted.Add(albumInterval(ac))
+				delete(nextRun, ac.ScheduleKey())
+			}
+			for _, ac := range due {
+				next := nowCompleted.Add(albumInterval(ac))
+				// Entries that share a link run together, at the shortest
+				// interval among them.
+				if other, ok := nextRun[ac.ScheduleKey()]; ok && other.Before(next) {
+					next = other
+				}
+				nextRun[ac.ScheduleKey()] = next
 				a.Logger.Info("Scheduled next sync", "account", a.accountLabel(ac), "album", redact.AlbumLabel(ac.AlbumName, ac.ScheduleKey()), "next_run", logfmt.Timestamp(nextRun[ac.ScheduleKey()]))
 			}
 			for _, nr := range nextRun {
@@ -808,6 +882,23 @@ func (a *App) Run(ctx context.Context) error {
 		case <-time.After(waitDuration):
 		}
 	}
+}
+
+// scheduleIntervals returns the sync interval of every schedule key. Entries may
+// share a link (one album imported for two Immich users); their intervals are
+// joined, so differing ones are a stable value. Comparing them one by one
+// looked like a change on every pass and synced the album in an endless loop.
+func scheduleIntervals(albums []config.GooglePhotosConfig) map[string]string {
+	intervals := make(map[string]string, len(albums))
+	for _, ac := range albums {
+		key := ac.ScheduleKey()
+		if existing, ok := intervals[key]; ok {
+			intervals[key] = existing + "|" + ac.SyncInterval
+			continue
+		}
+		intervals[key] = ac.SyncInterval
+	}
+	return intervals
 }
 
 type processResult struct {
@@ -1002,7 +1093,7 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, cy
 		go func() {
 			defer wg.Done()
 			for p := range jobs {
-				id, uploaded, bytesDown, bytesUp, err := a.processItem(ctx, logger, cfg, scope, ac.ImmichAccountID, p, albumTitle, ac.URL, existingFiles, globalAssets)
+				id, uploaded, bytesDown, bytesUp, err := a.processItemSafely(ctx, logger, cfg, scope, ac.ImmichAccountID, p, albumTitle, ac.URL, existingFiles, globalAssets)
 				results <- processResult{ID: id, WasUploaded: uploaded, Error: err, BytesDownloaded: bytesDown, BytesUploaded: bytesUp}
 			}
 		}()
@@ -1032,6 +1123,23 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, cy
 		flushInterval = 1
 	}
 	lastFlushCount := 0
+	uploadedIDs := make(map[string]bool)
+	// addErr is the last failure to put items into the album. A failed batch
+	// stays unflushed, so the next flush sends it again.
+	var addErr error
+	flush := func(ctx context.Context) {
+		batch := newAssetIds[lastFlushCount:]
+		if albumId == "" || len(batch) == 0 {
+			return
+		}
+		logger.Debug("Adding assets to album", "count", len(batch), "progress", fmt.Sprintf("%d/%d", processed, total))
+		addErr = albumAddError(albumClient.AddAssetsToAlbum(ctx, albumId, batch), uploadedIDs, logger)
+		if addErr != nil {
+			logger.Error("Error adding assets to album", "error", addErr)
+			return
+		}
+		lastFlushCount = len(newAssetIds)
+	}
 
 	for res := range results {
 		processed++
@@ -1053,6 +1161,9 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, cy
 			}
 			if res.ID != "" {
 				newAssetIds = append(newAssetIds, res.ID)
+				if res.WasUploaded {
+					uploadedIDs[res.ID] = true
+				}
 			}
 		}
 
@@ -1061,18 +1172,11 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, cy
 		progress.RecordImport(albumTitle, wasAdded, wasSkipped, wasFailed)
 
 		// Flush new assets to album periodically for incremental progress
-		if albumId != "" && len(newAssetIds) > lastFlushCount && processed%flushInterval == 0 {
-			batch := newAssetIds[lastFlushCount:]
-			lastFlushCount = len(newAssetIds)
-			logger.Debug("Adding assets to album (incremental)", "count", len(batch), "progress", fmt.Sprintf("%d/%d", processed, total))
-			if err := albumClient.AddAssetsToAlbum(ctx, albumId, batch); err != nil {
-				logger.Error("Error adding assets to album", "error", err)
-			}
+		if len(newAssetIds) > lastFlushCount && processed%flushInterval == 0 {
+			flush(ctx)
 			// Persist the dedup entries of this stretch too, so a restart
 			// mid-album does not download and upload them again.
-			if err := a.State.Save(); err != nil {
-				logger.Warn("Failed to save dedup state", "error", err)
-			}
+			a.saveProgress(logger)
 		}
 
 		// Log progress every 100 items in debug mode
@@ -1085,15 +1189,11 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, cy
 	tracker.Stop()
 
 	// Final flush: add remaining unflushed assets to album
-	if albumId != "" && len(newAssetIds) > lastFlushCount {
-		remaining := newAssetIds[lastFlushCount:]
-		logger.Debug("Finalizing album assets", "count", len(remaining), "album", albumTitle)
+	if len(newAssetIds) > lastFlushCount {
 		// The sync context may already be cancelled by a shutdown; the add
 		// still gets a short window so uploaded assets land in the album.
 		addCtx, cancelAdd := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		if err := albumClient.AddAssetsToAlbum(addCtx, albumId, remaining); err != nil {
-			logger.Error("Error adding assets to album", "error", err)
-		}
+		flush(addCtx)
 		cancelAdd()
 	}
 	if cfg.Debug {
@@ -1101,20 +1201,75 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, cy
 	}
 
 	// Persist dedup state to disk after each album
-	if err := a.State.Save(); err != nil {
-		logger.Warn("Failed to save dedup state", "error", err)
-	}
+	a.saveProgress(logger)
 
-	if err := a.pending.save(); err != nil {
-		logger.Warn("Could not save queued description updates", "error", err)
+	runErr := album.Incomplete
+	if runErr == nil && addErr != nil {
+		runErr = fmt.Errorf("add photos to the Immich album: %w", addErr)
 	}
-
-	if album.Incomplete != nil {
-		progress.FailAlbum(albumTitle, album.Incomplete)
-		return albumRunResult{Album: albumTitle, Added: added, Skipped: skipped, Failed: failed, Err: album.Incomplete}
+	if runErr != nil {
+		progress.FailAlbum(albumTitle, runErr)
+		return albumRunResult{Album: albumTitle, Added: added, Skipped: skipped, Failed: failed, Err: runErr}
 	}
 	progress.FinishAlbum(albumTitle, added, skipped, failed)
 	return albumRunResult{Album: albumTitle, Added: added, Skipped: skipped, Failed: failed}
+}
+
+// albumAddError reduces an album-add result to what makes a run fail. Immich
+// refuses assets that were deleted since they were imported; that is expected
+// and only logged. A refused asset that this run uploaded is a failure.
+func albumAddError(err error, uploaded map[string]bool, logger *slog.Logger) error {
+	var refused *immich.AlbumAddError
+	if !errors.As(err, &refused) {
+		return err
+	}
+	lost := make(map[string]string)
+	for id, reason := range refused.Failed {
+		if uploaded[id] {
+			lost[id] = reason
+		}
+	}
+	if gone := len(refused.Failed) - len(lost); gone > 0 {
+		logger.Warn("Immich did not add some previously imported assets to the album; they were probably deleted", "count", gone)
+	}
+	if len(lost) > 0 {
+		return &immich.AlbumAddError{Failed: lost}
+	}
+	return nil
+}
+
+// processItemSafely turns a panic while handling one item, for example on
+// media with an unexpected structure, into a failed item. Otherwise the process
+// dies, restarts, syncs every album at once and hits the same item again.
+func (a *App) processItemSafely(ctx context.Context, logger *slog.Logger, cfg *config.Config, scope accountScope, account string, p googlephotos.Photo, albumTitle, albumURL string, albumAssets, globalAssets *immich.AssetIndex) (id string, uploaded bool, down, up int64, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("Internal error while processing an item", "id", p.ID, "panic", r, "stack", string(debug.Stack()))
+			id, uploaded, err = "", false, fmt.Errorf("internal error on item %s: %v", p.ID, r)
+		}
+	}()
+	return a.processItem(ctx, logger, cfg, scope, account, p, albumTitle, albumURL, albumAssets, globalAssets)
+}
+
+// maxMotionVideoRetries is how many syncs in a row fail an item because its
+// motion video could not be fetched, before the still is imported alone.
+const maxMotionVideoRetries = 3
+
+// retryMotionVideo reports whether an item whose motion video could not be
+// fetched should fail now and be retried by the next sync. An imported item is
+// never downloaded again, so importing the still at once loses the video over
+// one bad response. The limit keeps an item with a broken video importable.
+func (a *App) retryMotionVideo(key string) bool {
+	a.sidecarMu.Lock()
+	defer a.sidecarMu.Unlock()
+	if a.sidecarMisses == nil {
+		a.sidecarMisses = make(map[string]int)
+	}
+	if a.sidecarMisses[key]++; a.sidecarMisses[key] < maxMotionVideoRetries {
+		return true
+	}
+	delete(a.sidecarMisses, key)
+	return false
 }
 
 // processItem imports one album item into the album's Immich account. Every
@@ -1185,14 +1340,29 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 		return "", false, 0, 0, nil
 	}
 
+	// Known before the download, which would otherwise repeat on every sync.
+	if cfg.SkipVideos && p.IsVideo {
+		logger.Debug("Skipping video item", "id", p.ID)
+		return "", false, 0, 0, nil
+	}
+
 	logger.Debug("Downloading item", "id", safeId)
-	media, err := googlephotos.DownloadItemMedia(ctx, a.GPClient, p)
+	media, err := googlephotos.DownloadItemMedia(ctx, a.GPClient, p, a.spoolDir)
 	if err != nil {
 		return "", false, 0, 0, fmt.Errorf("error downloading item: %w", err)
 	}
+	if media.Path != "" {
+		defer os.Remove(media.Path)
+	}
+	if media.SidecarErr != nil {
+		if a.retryMotionVideo(stateKey) {
+			return "", false, 0, 0, fmt.Errorf("could not check for a motion video, retrying on the next sync: %w", media.SidecarErr)
+		}
+		logger.Warn("Motion video still unavailable; importing the still image alone", "id", safeId, "error", media.SidecarErr)
+	}
 	data, ext, isVideo := media.Data, media.Ext, media.Kind == "video"
 
-	bytesDownloaded := int64(len(data))
+	bytesDownloaded := int64(len(data)) + media.Size
 	if len(media.VideoData) > 0 {
 		bytesDownloaded += int64(len(media.VideoData))
 	}
@@ -1251,6 +1421,8 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 					"id", safeId,
 					"video_size", len(videoData),
 				)
+			} else if !errors.Is(sidecarErr, googlephotos.ErrNoSidecar) && a.retryMotionVideo(stateKey) {
+				return "", false, bytesDownloaded, 0, fmt.Errorf("could not fetch the motion video, retrying on the next sync: %w", sidecarErr)
 			} else {
 				logger.Debug("Motion XMP found but sidecar unavailable, stripping XMP flags",
 					"id", safeId,
@@ -1285,6 +1457,10 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 			videoFilename := baseName + motionVideoExt
 			videoId, videoDup, videoErr := client.UploadAssetWithVisibility(ctx,
 				videoData, videoFilename, p.TakenAt, "", "hidden")
+			if videoErr != nil && !immich.IsRejected(videoErr) {
+				// Nothing was recorded, so the next sync retries the pair.
+				return "", false, bytesDownloaded, 0, fmt.Errorf("error uploading motion video %s: %w", videoFilename, videoErr)
+			}
 			if videoErr != nil {
 				logger.Warn("Failed to upload motion video, uploading image as static photo", "error", videoErr)
 			} else if videoDup {
@@ -1338,7 +1514,13 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 		data = imageData
 	}
 
-	uploadedId, isDup, err := client.UploadAsset(ctx, data, filename, p.TakenAt, description)
+	var uploadedId string
+	var isDup bool
+	if media.Path != "" {
+		uploadedId, isDup, err = client.UploadAssetFromFile(ctx, media.Path, filename, p.TakenAt, description)
+	} else {
+		uploadedId, isDup, err = client.UploadAsset(ctx, data, filename, p.TakenAt, description)
+	}
 	if err != nil {
 		return "", false, bytesDownloaded, 0, fmt.Errorf("error uploading %s: %w", filename, err)
 	}
@@ -1346,7 +1528,7 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 		return "", false, bytesDownloaded, 0, fmt.Errorf("upload returned empty ID for %s", filename)
 	}
 
-	bytesUploaded := int64(len(data))
+	bytesUploaded := int64(len(data)) + media.Size
 	a.State.Set(stateKey, uploadedId)
 	a.queueUploadDescription(account, uploadedId, description, isDup)
 
@@ -1425,6 +1607,10 @@ func (a *App) resolveStateAssetIn(namespace, baseName string, isVideo bool, glob
 		}
 	}
 
+	// An incomplete index does not prove that the asset was deleted.
+	if globalAssets.Truncated {
+		return assetID, stateUse
+	}
 	if cfg.ReuploadMissing() {
 		return "", stateReupload
 	}

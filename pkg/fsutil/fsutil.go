@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -202,6 +203,31 @@ func Quarantine(path string) (string, error) {
 	}
 	SyncDir(filepath.Dir(path))
 	return target, nil
+}
+
+// RemoveStaleTemp deletes temporary files that a killed process left in dir and
+// returns how many. Only names made by WriteFileAtomic (".<name>.<random>.tmp")
+// and older than age are touched, so a write in progress is safe.
+func RemoveStaleTemp(dir string, age time.Duration) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || !strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || time.Since(info.ModTime()) < age {
+			continue
+		}
+		if os.Remove(filepath.Join(dir, name)) == nil {
+			removed++
+		}
+	}
+	return removed
 }
 
 // ResetDir removes dir and everything in it, then recreates it empty. Staging

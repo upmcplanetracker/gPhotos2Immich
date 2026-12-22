@@ -12,11 +12,11 @@ The `IMMICH_API_KEY` and `IMMICH_API_URL` environment variables override the cor
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `PORT` | `8080` | Web UI port. |
+| `PORT` | `8080` | Web UI port, 1 to 65535. Anything else stops startup with an error. |
 | `LOG_HEARTBEAT_MINUTES` | `60` | Minutes without log output before a `Heartbeat` line shows the next scheduled jobs. `0` turns it off. |
 | `LISTEN_ADDR` | all interfaces | Address the Web UI binds to, e.g. `127.0.0.1` or a LAN IP. Combined with `PORT`. |
 | `WEBUI_PASSWORD` | none | Enables HTTP Basic authentication for every route except `GET /healthz`. Without it the Web UI is open and a warning is logged at startup. |
-| `WEBUI_PASSWORD_FILE` | none | Reads the password from a file (a Podman or Docker secret). Wins over `WEBUI_PASSWORD`. A trailing newline is ignored. |
+| `WEBUI_PASSWORD_FILE` | none | Reads the password from a file (a Podman or Docker secret). Wins over `WEBUI_PASSWORD`. A trailing newline is ignored. An empty file stops startup, because it would turn the login off. |
 | `WEBUI_USER` | `admin` | Basic authentication user name. |
 | `DISABLE_WEBUI` | `false` | `true`/`1`/`yes`/`on` runs without the Web UI. An unrecognized value stops startup with an error instead of leaving the UI on. |
 | `WEBUI_LOGIN_MAX_FAILURES` | `5` | Wrong logins one client IP may make within `WEBUI_LOGIN_LOCKOUT` before it is locked out. `0` turns the lockout off (failed logins are still logged). |
@@ -65,13 +65,13 @@ The app checks every credential and endpoint it depends on at startup (right aft
 | Check | What it does | When it fails |
 | --- | --- | --- |
 | Immich | `GET users/me` with the main key | Reported. Syncing waits for Immich anyway. |
-| Account | `GET users/me` with each account's `immichApiKey`; the user must match `immichUserId` | Albums imported through that account are skipped. |
+| Account | `GET users/me` with each account's `immichApiKey`; the user must match `immichUserId` | Albums imported through that account are skipped. A timeout or server error is only a warning. |
 | Permissions | `GET api-keys/me` for each distinct key; `all` covers everything | Warning only, listing the missing permissions. Immich versions without the endpoint show "skipped". |
-| Google session | The account's cookies file exists and Google accepts it | Private albums that use the session are skipped. Accounts without a private album only get a warning. |
+| Google session | The account's cookies file exists and Google accepts it | Private albums that use the session are skipped. A timeout or server error is only a warning. Accounts without a private album only get a warning. |
 | Album | `GET` each share link, following redirects | A 404 or 410 skips the album. Other errors are warnings. |
 | ntfy | `GET <ntfy url>/v1/health` when ntfy is enabled; no notification is sent | Warning only. |
 
-A failed check never stops the app. Everything that doesn't depend on the failed item keeps syncing. A skipped album is logged (`Skipping album until its preflight check passes`), shown on the Activity page and retried at its next interval. When a later run passes, for example after you fix a key, the album syncs right away. Results show on the dashboard and in the log (`Preflight check failed kind=... target=... detail=...`). They never contain API keys, email addresses or share URLs.
+A failed check never stops the app. Everything that doesn't depend on the failed item keeps syncing. A skipped album is logged (`Skipping album until its preflight check passes`), shown on the Activity page and checked again at its next interval. When a later run passes, for example after you fix a key, the album syncs right away. Results show on the dashboard and in the log (`Preflight check failed kind=... target=... detail=...`). They never contain API keys, email addresses or share URLs.
 
 ## Example `config.json`
 
@@ -199,13 +199,16 @@ Everything the app remembers lives in the data directory (`/app/data`). Each fil
 | `album-discovery.json` | Albums auto-add has already seen. |
 | `pending-descriptions.json` | Description updates not yet written to Immich. Immich ignores descriptions on upload, so they are written afterwards; this file lets them survive a restart. |
 | `config.json.pending` | Only during an in-place `config.json` rewrite (see above). |
-| `upload-staging/`, `private-staging/` | Scratch space for files in transit. Emptied at the start of every run, so files left by a killed run are never uploaded. |
+| `upload-staging/`, `private-staging/`, `import-staging/` | Scratch space for files in transit. Emptied at the start of every run, so files left by a killed run are never uploaded. `import-staging/` holds album videos, so the data volume needs room for the largest video times `workers` × `albumWorkers`. |
 
 What happens after an interruption:
 
 - **Import:** the dedup state is saved at every incremental album update (about every 10%), not only at the end of an album, and on shutdown. A restart repeats at most the last stretch, and Immich's checksum dedup catches anything uploaded twice.
+- **Failed downloads and uploads:** only finished items are recorded, so the next sync picks up the rest. A transfer ends after 2 minutes without data, however large the file is.
+- **Live and motion photos:** when the video half cannot be fetched because of a network or server error, the photo fails and is retried by the next sync instead of being stored without its video. After 3 syncs in a row the still is imported alone.
+- **Startup:** when the app cannot start (for example because Immich or its reverse proxy answers with an error), it tries again every 5 minutes.
 - **Private albums:** progress is saved every 25 items and when the run is cancelled.
-- **Google Photos upload:** files are uploaded in batches of 100, and each batch is recorded before the next starts. A large album makes progress on every run even when one run hits the one-hour limit.
+- **Google Photos upload:** files are uploaded in batches of 100, and each batch is recorded before the next starts. A large album makes progress on every run even when one run hits the one-hour limit. Assets that gotohp skips are tried again after a day.
 - **`config.json`:** on start, an interrupted in-place write is finished only when `config.json` is a truncated copy of `config.json.pending`. Any other content (for example a hand edit) is left alone, and the pending file is kept as `config.json.pending.unapplied` for you to inspect.
 - **Damaged state files:** a state file that cannot be parsed is renamed to `<name>.corrupt-<UTC time>` and the app starts with a fresh state; the log names the file. Without the rename the first save would overwrite it. A file that cannot be read at all (permissions) is left untouched and the app does not save that state until it can read it.
 - **Damaged `config.json`:** the Web UI refuses to save over a `config.json` it cannot read or parse (HTTP 409), because the save would drop every field the form does not send. Fix the file by hand first.

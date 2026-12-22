@@ -561,6 +561,15 @@ func (s *Service) SyncAlbum(ctx context.Context, cfg *config.Config, albumIndex 
 	}
 	// Pick up account changes saved through the web UI without a restart.
 	s.SetAccounts(cfg.Accounts, cfg.GoogleUpload.StrictAccountMatching)
+	// Which account owns the primary browser session follows from the
+	// connected Google account, which is only known after a refresh. Before,
+	// only opening the Web UI did that, so scheduled uploads to shared albums
+	// failed after every container restart.
+	if len(cfg.Accounts) > 0 && s.available() == nil && s.Account().Email == "" {
+		if _, err := s.Refresh(ctx); err != nil {
+			s.logger.Warn("Could not read the connected Google account", "error", err)
+		}
+	}
 	gp := cfg.GooglePhotos[albumIndex]
 	if !gp.UploadToGoogle {
 		return upload.Summary{}, fmt.Errorf("backward upload is disabled for this album")

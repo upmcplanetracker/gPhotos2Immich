@@ -18,6 +18,8 @@ const (
 	preflightDebounce = 5 * time.Second
 	// preflightRunTimeout bounds a background re-check.
 	preflightRunTimeout = 5 * time.Minute
+	// preflightMaxAge is how old a report may be to keep an album blocked.
+	preflightMaxAge = time.Minute
 )
 
 // RunPreflight checks every credential and endpoint the current
@@ -114,6 +116,34 @@ func (a *App) wakeSyncLoop() {
 	select {
 	case a.configCh <- struct{}{}:
 	default:
+	}
+}
+
+// recheckBlockedAlbums runs the checks again when a due album is blocked by an
+// old report. Reports are otherwise refreshed only at startup and on config
+// changes, so an album stayed blocked after its cookies were renewed or its
+// link worked again. Albums this clears that are not due are made due.
+func (a *App) recheckBlockedAlbums(ctx context.Context, due []config.GooglePhotosConfig, nextRun map[string]time.Time) {
+	report := a.Preflight()
+	if report == nil || time.Since(report.FinishedAt) < preflightMaxAge {
+		return
+	}
+	for _, ac := range due {
+		if _, blocked := report.Blocked(ac.ScheduleKey()); blocked {
+			a.Logger.Info("Repeating the preflight checks for a blocked album")
+			a.RunPreflight(ctx)
+			dueKeys := make(map[string]bool, len(due))
+			for _, d := range due {
+				dueKeys[d.ScheduleKey()] = true
+			}
+			for _, key := range a.takeUnblocked() {
+				// A due album runs in this cycle; it must not run twice.
+				if _, ok := nextRun[key]; ok && !dueKeys[key] {
+					nextRun[key] = time.Now()
+				}
+			}
+			return
+		}
 	}
 }
 

@@ -24,7 +24,7 @@ func TestFatalStartupErrorReachesStdout(t *testing.T) {
 	cmd.Env = append(os.Environ(),
 		"GPHOTOS2IMMICH_RUN_MAIN=1",
 		"DISABLE_WEBUI=false",
-		"PORT=0",
+		"PORT=8080",
 		"WEBUI_PASSWORD_FILE="+filepath.Join(dir, "missing-secret"),
 	)
 	out, err := cmd.CombinedOutput()

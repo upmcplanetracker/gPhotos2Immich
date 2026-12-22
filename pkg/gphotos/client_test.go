@@ -236,3 +236,13 @@ func TestSetActiveAccountRejectsEmptyEmail(t *testing.T) {
 		t.Fatal("expected an error for an empty email")
 	}
 }
+
+// A result that is neither a success, a skip nor an error must not count as an
+// upload.
+func TestUploadFailureWithoutReasonIsAnError(t *testing.T) {
+	client := fakeCLI(t, `echo '{"total":1,"failed":1,"results":[{"path":"/s/a.jpg","success":false}]}'; exit 1`)
+	results, err := client.Upload(context.Background(), UploadRequest{StagingDir: t.TempDir()})
+	if err != nil || len(results) != 1 || results[0].Error == "" {
+		t.Fatalf("results = %+v err = %v", results, err)
+	}
+}

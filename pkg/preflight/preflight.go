@@ -288,6 +288,13 @@ func (rn *Runner) checkAccounts(ctx context.Context, cfg *config.Config, report 
 			continue
 		}
 		result := rn.lookupKey(ctx, apiURL, key, keys)
+		if result.err != nil && !immich.IsRejected(result.err) {
+			// A timeout or 5xx says nothing about the key. Blocking on it
+			// skipped every album of the account because Immich was still
+			// starting; the sync itself retries and reports real failures.
+			report.add(Check{Kind: KindAccount, Target: label, Status: StatusWarn, Detail: "could not check the Immich API key: " + describeError(result.err)})
+			continue
+		}
 		if result.err != nil {
 			reason := "Immich API key rejected: " + describeError(result.err)
 			blockAccount(blocked, acc, reason)
@@ -424,6 +431,10 @@ func (rn *Runner) checkCookies(ctx context.Context, cfg *config.Config, report *
 		cancel()
 		if err == nil {
 			report.add(Check{Kind: KindCookies, Target: label, Status: StatusOK, Detail: "Google accepted the browser session"})
+			continue
+		}
+		if !errors.Is(err, gphotosweb.ErrNoSession) {
+			report.add(Check{Kind: KindCookies, Target: label, Status: StatusWarn, Detail: "could not check the Google browser session: " + describeError(err)})
 			continue
 		}
 		detail := "Google rejected the browser session (cookies expired or signed out): " + describeError(err)

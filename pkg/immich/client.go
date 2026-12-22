@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/fsutil"
+	"warreth.dev/gphotos2immich/pkg/stall"
 	"warreth.dev/gphotos2immich/pkg/util"
 )
 
@@ -23,7 +25,14 @@ const (
 	apiMaxRetries    = 3
 	apiRetryDelay    = 2 * time.Second
 	uploadMaxRetries = 3
+	// uploadResponseTimeout bounds the wait for an answer after a file was
+	// sent completely. The transfer itself is bounded by transferIdle.
+	uploadResponseTimeout = 5 * time.Minute
 )
+
+// transferIdle is how long an upload or download may move no data. It is a
+// variable so tests can shorten it.
+var transferIdle = stall.DefaultIdle
 
 // uploadRetryDelay is the base delay between upload attempts. It is a
 // variable so tests can shorten it.
@@ -38,6 +47,9 @@ type Album struct {
 	AlbumName string       `json:"albumName"`
 	Id        string       `json:"id"`
 	Assets    []AlbumAsset `json:"assets"`
+	// Truncated is set when the server stopped paginating before the end, so
+	// Assets does not hold the whole album.
+	Truncated bool `json:"-"`
 }
 
 // AlbumAsset is one asset inside an album listing.
@@ -84,6 +96,9 @@ type AssetIndex struct {
 	Types        map[string]string // asset ID -> IMAGE or VIDEO
 	Descriptions map[string]string // asset ID -> current description (optional)
 	Count        int
+	// Truncated is set when the server stopped paginating before the end. A
+	// hit is still valid, but an asset that is not in the index may exist.
+	Truncated bool
 }
 
 // NewAssetIndex creates an empty asset index.
@@ -202,6 +217,7 @@ type Client struct {
 	APIURL         string
 	APIKey         string
 	client         *http.Client
+	uploadClient   *http.Client
 	downloadClient *http.Client
 }
 
@@ -217,6 +233,8 @@ func NewClient(apiURL, apiKey string, maxConnsPerHost int) *Client {
 		IdleConnTimeout:     90 * time.Second,
 		ForceAttemptHTTP2:   true,
 	}
+	uploadTransport := transport.Clone()
+	uploadTransport.ResponseHeaderTimeout = uploadResponseTimeout
 	return &Client{
 		APIURL: apiURL,
 		APIKey: apiKey,
@@ -224,6 +242,10 @@ func NewClient(apiURL, apiKey string, maxConnsPerHost int) *Client {
 			Transport: transport,
 			Timeout:   120 * time.Second,
 		},
+		// The API timeout covers sending the body, so a large video on a slow
+		// link could never be uploaded: every attempt was cut off after two
+		// minutes and started over. Uploads end when no data moves instead.
+		uploadClient: &http.Client{Transport: uploadTransport},
 		// Original files can be large videos. API calls keep their timeout,
 		// downloads rely on the caller's context instead.
 		downloadClient: &http.Client{
@@ -235,7 +257,14 @@ func NewClient(apiURL, apiKey string, maxConnsPerHost int) *Client {
 
 // doHTTP executes a single HTTP request and returns the response body, status code, and any error
 func (c *Client) doHTTP(ctx context.Context, method, path string, body io.Reader, contentType string) ([]byte, int, error) {
+	return c.doHTTPWith(c.client, ctx, method, path, body, contentType)
+}
+
+// doHTTPWith is doHTTP through a specific HTTP client.
+func (c *Client) doHTTPWith(client *http.Client, ctx context.Context, method, path string, body io.Reader, contentType string) ([]byte, int, error) {
 	url := fmt.Sprintf("%s/%s", c.APIURL, path)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
@@ -250,10 +279,11 @@ func (c *Client) doHTTP(ctx context.Context, method, path string, body io.Reader
 	}
 	req.Header.Set("x-api-key", c.APIKey)
 
-	res, err := c.client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
+	res.Body = stall.Body(res.Body, stall.NewWatchdog(cancel, transferIdle))
 	defer res.Body.Close()
 
 	respBody, err := io.ReadAll(res.Body)
@@ -321,8 +351,15 @@ func (c *Client) GetAlbums(ctx context.Context) ([]Album, error) {
 		return nil, err
 	}
 	var albums []Album
-	err = json.Unmarshal(body, &albums)
-	return albums, err
+	if err := json.Unmarshal(body, &albums); err != nil {
+		return nil, fmt.Errorf("parse album list: %w", err)
+	}
+	// "null" is not an empty library. Treating it as one creates every album
+	// a second time.
+	if albums == nil {
+		return nil, errors.New("Immich returned no album list")
+	}
+	return albums, nil
 }
 
 // ListAlbums returns every album owned by the API key's user.
@@ -351,11 +388,12 @@ func (c *Client) GetAlbum(ctx context.Context, albumId string) (*Album, error) {
 		return nil, err
 	}
 	if len(album.Assets) == 0 {
-		assets, err := c.ListAlbumAssets(ctx, albumId)
+		assets, truncated, err := c.listAlbumAssets(ctx, albumId)
 		if err != nil {
 			return nil, fmt.Errorf("read album assets: %w", err)
 		}
 		album.Assets = assets
+		album.Truncated = truncated
 	}
 	return &album, nil
 }
@@ -363,9 +401,16 @@ func (c *Client) GetAlbum(ctx context.Context, albumId string) (*Album, error) {
 // ListAlbumAssets returns the assets in an album through the metadata search
 // endpoint. Immich v3 removed the assets field from AlbumResponseDto.
 func (c *Client) ListAlbumAssets(ctx context.Context, albumId string) ([]AlbumAsset, error) {
+	assets, _, err := c.listAlbumAssets(ctx, albumId)
+	return assets, err
+}
+
+// listAlbumAssets also reports whether the server stopped paginating early, so
+// the list may be incomplete.
+func (c *Client) listAlbumAssets(ctx context.Context, albumId string) ([]AlbumAsset, bool, error) {
 	albumId = strings.TrimSpace(albumId)
 	if albumId == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	seen := make(map[string]bool)
 	var assets []AlbumAsset
@@ -373,7 +418,7 @@ func (c *Client) ListAlbumAssets(ctx context.Context, albumId string) ([]AlbumAs
 	page := 1
 	for iterations := 0; iterations < 10000; iterations++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		payload := map[string]interface{}{
 			"albumIds": []string{albumId},
@@ -387,15 +432,15 @@ func (c *Client) ListAlbumAssets(ctx context.Context, albumId string) ([]AlbumAs
 		}
 		jsonPayload, err := json.Marshal(payload)
 		if err != nil {
-			return nil, fmt.Errorf("failed to marshal album search payload: %w", err)
+			return nil, false, fmt.Errorf("failed to marshal album search payload: %w", err)
 		}
 		body, err := c.request(ctx, "POST", "search/metadata", jsonPayload, "")
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		var resp assetSearchResponse
 		if err := json.Unmarshal(body, &resp); err != nil {
-			return nil, fmt.Errorf("failed to parse album search response: %w", err)
+			return nil, false, fmt.Errorf("failed to parse album search response: %w", err)
 		}
 		added := 0
 		for _, item := range resp.Assets.Items {
@@ -408,7 +453,7 @@ func (c *Client) ListAlbumAssets(ctx context.Context, albumId string) ([]AlbumAs
 				OriginalFileName: item.OriginalFileName,
 				Type:             item.Type,
 				LivePhotoVideoID: item.LivePhotoVideoID,
-				FileCreatedAt:    item.FileCreatedAt,
+				FileCreatedAt:    item.FileCreatedAt.Time,
 				Checksum:         item.Checksum,
 				OwnerID:          item.OwnerID,
 			})
@@ -418,17 +463,17 @@ func (c *Client) ListAlbumAssets(ctx context.Context, albumId string) ([]AlbumAs
 		if resp.Assets.NextCursor != nil {
 			nextCursor = strings.TrimSpace(*resp.Assets.NextCursor)
 		}
-		if nextCursor == "" && resp.Assets.NextPage == nil {
-			break
+		if nextCursor == "" && (resp.Assets.NextPage == nil || resp.Assets.NextPage == "") {
+			return assets, false, nil
 		}
 		// Some v3 releases ignore pagination parameters and return the same
 		// page forever. Stop when a page adds nothing new.
 		if added == 0 {
-			break
+			return assets, len(resp.Assets.Items) > 0, nil
 		}
 		if nextCursor != "" {
 			if nextCursor == cursor {
-				break
+				return assets, true, nil
 			}
 			cursor = nextCursor
 			continue
@@ -439,12 +484,9 @@ func (c *Client) ListAlbumAssets(ctx context.Context, albumId string) ([]AlbumAs
 				next = n
 			}
 		}
-		if next <= page {
-			break
-		}
 		page = next
 	}
-	return assets, nil
+	return assets, true, nil
 }
 
 // CreateAlbum creates an album. Creating is not idempotent, so unlike other
@@ -508,8 +550,54 @@ func (c *Client) findCreatedAlbum(ctx context.Context, name string, since time.T
 	return nil, false
 }
 
+// AlbumAddError lists the assets Immich refused to add to an album. The
+// request itself succeeded, so every other asset of the call is in the album.
+type AlbumAddError struct {
+	Failed map[string]string // asset ID -> Immich's reason
+}
+
+func (e *AlbumAddError) Error() string {
+	reasons := make(map[string]int)
+	for _, reason := range e.Failed {
+		reasons[reason]++
+	}
+	parts := make([]string, 0, len(reasons))
+	for reason, n := range reasons {
+		parts = append(parts, fmt.Sprintf("%s: %d", reason, n))
+	}
+	sort.Strings(parts)
+	return fmt.Sprintf("Immich did not add %d asset(s) to the album (%s)", len(e.Failed), strings.Join(parts, ", "))
+}
+
+// albumAddFailures reads the per-asset results of an album add. Immich answers
+// 200 even when it refused every asset. An asset that is already in the album
+// is a success; a body in another format reports nothing.
+func albumAddFailures(body []byte, failed map[string]string) {
+	var results []struct {
+		ID      string `json:"id"`
+		Success *bool  `json:"success"`
+		Error   string `json:"error"`
+	}
+	if json.Unmarshal(body, &results) != nil {
+		return
+	}
+	for _, r := range results {
+		if r.Success == nil || *r.Success || r.Error == "duplicate" {
+			continue
+		}
+		reason := r.Error
+		if reason == "" {
+			reason = "unknown"
+		}
+		failed[r.ID] = reason
+	}
+}
+
+// AddAssetsToAlbum adds assets to an album. Adding is idempotent. Assets that
+// Immich refuses individually are returned as an *AlbumAddError.
 func (c *Client) AddAssetsToAlbum(ctx context.Context, albumId string, assetIds []string) error {
 	const batchSize = 100
+	failed := make(map[string]string)
 	for i := 0; i < len(assetIds); i += batchSize {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -526,10 +614,14 @@ func (c *Client) AddAssetsToAlbum(ctx context.Context, albumId string, assetIds 
 		if err != nil {
 			return fmt.Errorf("failed to marshal add assets payload: %w", err)
 		}
-		_, err = c.request(ctx, "PUT", fmt.Sprintf("albums/%s/assets", albumId), jsonPayload, "")
+		body, err := c.request(ctx, "PUT", fmt.Sprintf("albums/%s/assets", albumId), jsonPayload, "")
 		if err != nil {
 			return err
 		}
+		albumAddFailures(body, failed)
+	}
+	if len(failed) > 0 {
+		return &AlbumAddError{Failed: failed}
 	}
 	return nil
 }
@@ -602,8 +694,23 @@ func (c *Client) uploadWithRetry(ctx context.Context, open func() (io.Reader, er
 		if !errors.As(uploadErr, &httpErr) || httpErr.StatusCode >= 500 {
 			uncertain = true
 		}
+		// A rejected file (bad key, too large, unsupported type) is rejected
+		// again, so sending it three more times only wastes the transfer.
+		if IsRejected(uploadErr) {
+			return "", false, fmt.Errorf("upload of %s was rejected: %w", filename, uploadErr)
+		}
 	}
 	return "", false, fmt.Errorf("upload of %s failed after %d retries: %w", filename, uploadMaxRetries, lastErr)
+}
+
+// IsRejected reports whether Immich refused a request for a reason that a
+// retry cannot change: a 4xx other than a timeout or rate limit.
+func IsRejected(err error) bool {
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr) &&
+		httpErr.StatusCode >= 400 && httpErr.StatusCode < 500 &&
+		httpErr.StatusCode != http.StatusRequestTimeout &&
+		httpErr.StatusCode != http.StatusTooManyRequests
 }
 
 // doUpload performs a single multipart upload attempt. The caller owns source.
@@ -647,9 +754,19 @@ func (c *Client) doUpload(ctx context.Context, source io.Reader, filename string
 		}
 	}()
 
-	resp, _, err := c.doHTTP(ctx, "POST", "assets", pr, multipartWriter.FormDataContentType())
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watchdog := stall.NewWatchdog(cancel, transferIdle)
+	defer watchdog.Pause()
+	// The transport closes the pipe when it is done with it, which also ends
+	// the writer goroutine after a failed request.
+	requestBody := struct {
+		io.Reader
+		io.Closer
+	}{stall.Source(pr, watchdog), pr}
+	resp, _, err := c.doHTTPWith(c.uploadClient, ctx, "POST", "assets", requestBody, multipartWriter.FormDataContentType())
 	if err != nil {
-		return "", false, err
+		return "", false, watchdog.Err(err)
 	}
 
 	var res map[string]interface{}
@@ -664,7 +781,7 @@ func (c *Client) doUpload(ctx context.Context, source io.Reader, filename string
 		isDup = true
 	}
 
-	if id, ok := res["id"].(string); ok {
+	if id, ok := res["id"].(string); ok && id != "" {
 		return id, isDup, nil
 	}
 
@@ -684,8 +801,13 @@ func (c *Client) GetUser(ctx context.Context) (string, string, error) {
 		Id   string `json:"id"`
 		Name string `json:"name"`
 	}
-	err = json.Unmarshal(body, &user)
-	return user.Id, user.Name, err
+	if err := json.Unmarshal(body, &user); err != nil {
+		return "", "", fmt.Errorf("parse Immich user: %w", err)
+	}
+	if user.Id == "" {
+		return "", "", errors.New("the server answered but returned no Immich user; check the API URL")
+	}
+	return user.Id, user.Name, nil
 }
 
 // GetUserOnce performs a single users/me request without the API retry loop.
@@ -766,14 +888,14 @@ func (c *Client) LinkLivePhotoToAsset(ctx context.Context, assetId string, liveP
 }
 
 type assetSearchItem struct {
-	Id               string    `json:"id"`
-	OriginalFileName string    `json:"originalFileName"`
-	DeviceAssetId    string    `json:"deviceAssetId"`
-	Type             string    `json:"type"`
-	LivePhotoVideoID string    `json:"livePhotoVideoId"`
-	FileCreatedAt    time.Time `json:"fileCreatedAt"`
-	Checksum         string    `json:"checksum"`
-	OwnerID          string    `json:"ownerId"`
+	Id               string      `json:"id"`
+	OriginalFileName string      `json:"originalFileName"`
+	DeviceAssetId    string      `json:"deviceAssetId"`
+	Type             string      `json:"type"`
+	LivePhotoVideoID string      `json:"livePhotoVideoId"`
+	FileCreatedAt    lenientTime `json:"fileCreatedAt"`
+	Checksum         string      `json:"checksum"`
+	OwnerID          string      `json:"ownerId"`
 	ExifInfo         struct {
 		Description string `json:"description"`
 	} `json:"exifInfo"`
@@ -857,7 +979,10 @@ func (c *Client) searchAssetsFiltered(ctx context.Context) (*AssetIndex, bool, e
 		if resp.Assets.NextCursor != nil && *resp.Assets.NextCursor != "" {
 			// A repeated cursor or a page with nothing new means the server
 			// is looping; stop instead of fetching the same page 10,000 times.
+			// The index is then incomplete, which callers must know: an asset
+			// that is missing from it was not necessarily deleted.
 			if *resp.Assets.NextCursor == cursor || added == 0 {
+				index.Truncated = true
 				break
 			}
 			cursor = *resp.Assets.NextCursor
@@ -935,6 +1060,7 @@ func (c *Client) searchAssetsLegacy(ctx context.Context, deviceId string) (*Asse
 		// forever. Without this guard the loop never ends and the index grows
 		// until the container runs out of memory.
 		if added == 0 {
+			index.Truncated = page > 1 && len(resp.Assets.Items) > 0
 			break
 		}
 
@@ -966,6 +1092,52 @@ type Asset struct {
 	} `json:"exifInfo"`
 }
 
+// lenientTime reads an Immich timestamp without failing the document around
+// it. Immich serializes the date of a file with broken EXIF data in forms Go
+// rejects (year 0, or a six-digit year), and one such asset would otherwise
+// make the listing of the whole library or album unreadable. An unusable date
+// is the zero time.
+type lenientTime struct{ time.Time }
+
+func (t *lenientTime) UnmarshalJSON(data []byte) error {
+	var value string
+	if json.Unmarshal(data, &value) != nil {
+		return nil
+	}
+	if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+		t.Time = parsed
+	}
+	return nil
+}
+
+// UnmarshalJSON decodes an album asset with a lenientTime date.
+func (a *AlbumAsset) UnmarshalJSON(data []byte) error {
+	type plain AlbumAsset
+	aux := struct {
+		*plain
+		FileCreatedAt lenientTime `json:"fileCreatedAt"`
+	}{plain: (*plain)(a)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	a.FileCreatedAt = aux.FileCreatedAt.Time
+	return nil
+}
+
+// UnmarshalJSON decodes an asset with a lenientTime date.
+func (a *Asset) UnmarshalJSON(data []byte) error {
+	type plain Asset
+	aux := struct {
+		*plain
+		FileCreatedAt lenientTime `json:"fileCreatedAt"`
+	}{plain: (*plain)(a)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	a.FileCreatedAt = aux.FileCreatedAt.Time
+	return nil
+}
+
 // GetAsset fetches a single asset.
 func (c *Client) GetAsset(ctx context.Context, assetID string) (*Asset, error) {
 	body, err := c.request(ctx, "GET", fmt.Sprintf("assets/%s", assetID), nil, "")
@@ -985,6 +1157,10 @@ func (c *Client) DownloadAssetToFile(ctx context.Context, assetID, path string) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watchdog := stall.NewWatchdog(cancel, transferIdle)
+	defer watchdog.Pause()
 	url := fmt.Sprintf("%s/assets/%s/original", c.APIURL, assetID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -994,8 +1170,9 @@ func (c *Client) DownloadAssetToFile(ctx context.Context, assetID, path string) 
 
 	resp, err := c.downloadClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("download asset %s: %w", assetID, err)
+		return fmt.Errorf("download asset %s: %w", assetID, watchdog.Err(err))
 	}
+	resp.Body = stall.Body(resp.Body, watchdog)
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
@@ -1004,7 +1181,7 @@ func (c *Client) DownloadAssetToFile(ctx context.Context, assetID, path string) 
 		if resp.StatusCode == http.StatusForbidden && strings.Contains(detail, "asset.download") {
 			return ErrAssetDownloadForbidden
 		}
-		return fmt.Errorf("download asset %s returned %s: %s", assetID, resp.Status, detail)
+		return fmt.Errorf("download asset %s: %w", assetID, &HTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: detail})
 	}
 
 	// Written through a .part file, so a cut-off transfer or a killed

@@ -232,7 +232,7 @@ func TestIntegrationDownloadIPhoneAlbum(t *testing.T) {
 
 	videos, photos := 0, 0
 	for i, p := range album.Photos {
-		media, err := DownloadItemMedia(ctx, client, p)
+		media, err := DownloadItemMedia(ctx, client, p, "")
 		if err != nil {
 			t.Fatalf("item %d (%s): download failed: %v", i, p.ID, err)
 		}

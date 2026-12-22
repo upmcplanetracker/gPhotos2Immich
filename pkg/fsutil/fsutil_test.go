@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestWriteFileAtomicReplacesAndCleansUp(t *testing.T) {
@@ -226,5 +227,23 @@ func TestResetDirRemovesLeftovers(t *testing.T) {
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 0 {
 		t.Fatalf("leftovers: %v", entries)
+	}
+}
+
+func TestRemoveStaleTemp(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-2 * time.Hour)
+	for name, age := range map[string]time.Time{".state.json.1.tmp": old, ".state.json.2.tmp": time.Now(), "state.json": old, "notes.tmp": old, ".hidden": old} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(path, age, age)
+	}
+	if n := RemoveStaleTemp(dir, time.Hour); n != 1 {
+		t.Fatalf("removed %d files, want only the old temporary one", n)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".state.json.1.tmp")); !os.IsNotExist(err) {
+		t.Fatal("stale file is still there")
 	}
 }

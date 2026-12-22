@@ -176,6 +176,9 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 		return summary, fmt.Errorf("fetch immich album: %w", err)
 	}
 	summary.Total = len(album.Assets)
+	if album.Truncated {
+		logger.Warn("Immich returned only part of the album; the rest is not uploaded", "album_id", mapping.ImmichAlbumID, "assets", summary.Total)
+	}
 	if s.Progress != nil {
 		s.Progress.UploadStarted(mapping.GoogleAlbumURL, summary.Total)
 		defer func() {
@@ -240,6 +243,10 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 				}
 				continue
 			}
+			if state.Status == "skipped" && time.Since(state.UploadedAt) < skippedRetryInterval {
+				summary.Skipped++
+				continue
+			}
 		}
 		if asset.Type != "" && asset.Type != "IMAGE" && asset.Type != "VIDEO" {
 			summary.Skipped++
@@ -249,7 +256,12 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 			summary.Skipped++
 			continue
 		}
-		route, ok := s.resolveRoute(ctx, asset, mapping.StrictAccountMatching, logger)
+		route, ok, err := s.resolveRoute(ctx, asset, mapping.StrictAccountMatching, logger)
+		if err != nil {
+			logger.Warn("Could not read the owner of an Immich asset; it is retried on the next run", "asset_id", asset.Id, "error", err)
+			summary.Failed++
+			continue
+		}
 		if !ok {
 			summary.Skipped++
 			continue
@@ -258,14 +270,17 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 		plan = append(plan, plannedAsset{asset: asset, route: route})
 	}
 
+	var checkable []plannedAsset
 	for i := range recheck {
-		route, ok := s.resolveRoute(ctx, recheck[i].asset, mapping.StrictAccountMatching, logger)
-		if !ok {
+		route, ok, err := s.resolveRoute(ctx, recheck[i].asset, mapping.StrictAccountMatching, logger)
+		if err != nil || !ok {
+			// Already uploaded; only the check for deleted copies is skipped.
 			summary.Skipped++
 			continue
 		}
 		routes[route.GoogleEmail] = route
 		recheck[i].route = route
+		checkable = append(checkable, recheck[i])
 	}
 
 	// Optional safety check: if a photo was deleted from Google Photos, decide
@@ -273,7 +288,7 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 	// the safer behavior. A missing inspector means the check cannot run, so
 	// the state is trusted.
 	present := s.albumPresent(ctx, mapping, routes, logger)
-	for _, entry := range recheck {
+	for _, entry := range checkable {
 		state, _ := s.State.Get(mapping.ImmichAlbumID, entry.asset.Id)
 		if present != nil && state.GoogleMediaKey != "" && !present[state.GoogleMediaKey] {
 			logger.Info("Photo is missing from Google Photos; scheduling it again",
@@ -317,6 +332,12 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 	}
 	return summary, nil
 }
+
+// skippedRetryInterval is how long an asset that gotohp skipped is left alone.
+// gotohp skips a Live Photo when Google already has one half of it, which does
+// not change by itself; trying again on every 15-minute run downloaded the
+// original from Immich each time for nothing.
+const skippedRetryInterval = 24 * time.Hour
 
 // uploadBatchSize is the number of assets staged and uploaded per gotohp run.
 const uploadBatchSize = 100
@@ -362,8 +383,18 @@ func (s *Service) uploadBatch(ctx context.Context, mapping AlbumMapping, batch [
 		if stillName == "" {
 			stillName = asset.Id + ".jpg"
 		}
-		stagedName := asset.Id + "__" + stillName
+		stagedName := asset.Id + "__" + safeFilename(stillName)
 		stillPath := filepath.Join(group.dir, stagedName)
+		fail := func(message string, err error) {
+			logger.Warn(message, "asset_id", asset.Id, "error", err)
+			s.State.Set(mapping.ImmichAlbumID, asset.Id, AssetState{
+				Filename:   stillName,
+				UploadedBy: group.key,
+				Status:     "failed",
+				Error:      err.Error(),
+			})
+			summary.Failed++
+		}
 		if err := s.Immich.DownloadAssetToFile(ctx, asset.Id, stillPath); err != nil {
 			if errors.Is(err, immich.ErrAssetDownloadForbidden) {
 				// Every remaining file would fail the same way, and repeating
@@ -377,15 +408,29 @@ func (s *Service) uploadBatch(ctx context.Context, mapping AlbumMapping, batch [
 			if ctx.Err() != nil {
 				return staged, ctx.Err()
 			}
-			logger.Warn("Could not download Immich asset for Google upload", "asset_id", asset.Id, "error", err)
-			s.State.Set(mapping.ImmichAlbumID, asset.Id, AssetState{
-				Filename:   stillName,
-				UploadedBy: group.key,
-				Status:     "failed",
-				Error:      err.Error(),
-			})
-			summary.Failed++
+			fail("Could not download Immich asset for Google upload", err)
 			continue
+		}
+
+		// Fetch the video half before the pair counts as staged. Google gets
+		// an asset once: a still uploaded alone is recorded as done and its
+		// video never follows. Only a video that is gone is left out.
+		videoPath := ""
+		if asset.LivePhotoVideoID != "" && !mapping.SkipLivePhotos {
+			path, err := s.stageLiveVideo(ctx, asset, group.dir, stagedName)
+			switch {
+			case err == nil:
+				videoPath = path
+			case ctx.Err() != nil:
+				return staged, ctx.Err()
+			case immich.IsRejected(err):
+				logger.Warn("Live Photo video is not available in Immich; uploading the still only",
+					"asset_id", asset.Id, "video_id", asset.LivePhotoVideoID, "error", err)
+			default:
+				_ = os.Remove(stillPath)
+				fail("Could not download Live Photo video for Google upload", err)
+				continue
+			}
 		}
 		setModTime(stillPath, asset.FileCreatedAt)
 		group.paths[stillPath] = asset.Id
@@ -393,29 +438,11 @@ func (s *Service) uploadBatch(ctx context.Context, mapping AlbumMapping, batch [
 		group.staged++
 		staged++
 
-		if asset.LivePhotoVideoID != "" && !mapping.SkipLivePhotos {
-			videoAsset, err := s.Immich.GetAsset(ctx, asset.LivePhotoVideoID)
-			if err != nil {
-				logger.Warn("Could not read Live Photo video metadata; uploading the still only",
-					"asset_id", asset.Id, "video_id", asset.LivePhotoVideoID, "error", err)
-			} else {
-				videoExt := filepath.Ext(videoAsset.OriginalFileName)
-				if videoExt == "" {
-					videoExt = ".MOV"
-				}
-				videoName := asset.Id + "__" + strings.TrimSuffix(stillName, filepath.Ext(stillName)) + videoExt
-				videoPath := filepath.Join(group.dir, videoName)
-				if err := s.Immich.DownloadAssetToFile(ctx, asset.LivePhotoVideoID, videoPath); err != nil {
-					logger.Warn("Could not download Live Photo video; uploading the still only",
-						"asset_id", asset.Id, "video_id", asset.LivePhotoVideoID, "error", err)
-				} else {
-					setModTime(videoPath, asset.FileCreatedAt)
-					group.paths[videoPath] = asset.Id
-					group.assets[asset.Id] = true
-					group.staged++
-					staged++
-				}
-			}
+		if videoPath != "" {
+			setModTime(videoPath, asset.FileCreatedAt)
+			group.paths[videoPath] = asset.Id
+			group.staged++
+			staged++
 		}
 	}
 
@@ -440,31 +467,70 @@ func (s *Service) uploadBatch(ctx context.Context, mapping AlbumMapping, batch [
 	return staged, errors.Join(errs...)
 }
 
+// stageLiveVideo downloads the video half of a Live Photo next to its still,
+// under the same base name so gotohp pairs them, and returns its path.
+func (s *Service) stageLiveVideo(ctx context.Context, asset immich.AlbumAsset, dir, stagedStill string) (string, error) {
+	videoAsset, err := s.Immich.GetAsset(ctx, asset.LivePhotoVideoID)
+	if err != nil {
+		return "", fmt.Errorf("read video metadata: %w", err)
+	}
+	ext := filepath.Ext(safeFilename(videoAsset.OriginalFileName))
+	if ext == "" {
+		ext = ".MOV"
+	}
+	path := filepath.Join(dir, strings.TrimSuffix(stagedStill, filepath.Ext(stagedStill))+ext)
+	return path, s.Immich.DownloadAssetToFile(ctx, asset.LivePhotoVideoID, path)
+}
+
+// maxStagedName keeps "<asset id>__<name>.part" within the 255-byte limit of
+// common file systems.
+const maxStagedName = 200
+
+// safeFilename turns an Immich file name, which any client can set, into a
+// single path element: separators cannot lead out of the staging directory,
+// and an overlong name is cut (keeping its extension) instead of failing the
+// download on every run.
+func safeFilename(name string) string {
+	name = strings.NewReplacer("/", "_", "\\", "_", "\x00", "_").Replace(name)
+	if len(name) <= maxStagedName {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > 16 {
+		ext = ""
+	}
+	return strings.ToValidUTF8(name[:maxStagedName-len(ext)], "") + ext
+}
+
 // resolveRoute asks the resolver which account receives this asset. Without a
-// resolver every asset keeps the single-account behavior.
-func (s *Service) resolveRoute(ctx context.Context, asset immich.AlbumAsset, strict bool, logger *slog.Logger) (AccountRoute, bool) {
+// resolver every asset keeps the single-account behavior. An error means the
+// owner could not be read: uploading then would send the photo to the fallback
+// account, which may be another person's.
+func (s *Service) resolveRoute(ctx context.Context, asset immich.AlbumAsset, strict bool, logger *slog.Logger) (AccountRoute, bool, error) {
 	if s.Resolver == nil {
-		return AccountRoute{}, true
+		return AccountRoute{}, true, nil
 	}
 	ownerID := asset.OwnerID
 	if ownerID == "" && s.Immich != nil {
 		// Older album responses and some endpoints omit ownerId. Reading the
 		// asset fills it in, so the owner is still routed correctly.
-		if full, err := s.Immich.GetAsset(ctx, asset.Id); err == nil && full != nil {
-			ownerID = full.OwnerID
+		full, err := s.Immich.GetAsset(ctx, asset.Id)
+		if err != nil {
+			return AccountRoute{}, false, err
 		}
+		ownerID = full.OwnerID
 	}
 	route, ok, fallbackUsed := s.Resolver.ResolveOwner(ownerID, strict)
 	if !ok {
 		logger.Info("Skipping asset: its Immich owner has no mapped Google account and strict account matching is enabled",
 			"asset_id", asset.Id, "owner_id", ownerID)
-		return AccountRoute{}, false
+		return AccountRoute{}, false, nil
 	}
 	if fallbackUsed {
 		logger.Debug("Uploading asset with the fallback Google account",
 			"asset_id", asset.Id, "owner_id", ownerID, "account", route.GoogleEmail)
 	}
-	return route, true
+	return route, true, nil
 }
 
 // albumPresent loads the media keys of the target album for the re-upload
@@ -614,6 +680,11 @@ func (s *Service) uploadGroup(ctx context.Context, mapping AlbumMapping, group *
 		}
 		seen[assetID] = true
 		filename := strings.TrimPrefix(filepath.Base(result.Path), assetID+"__")
+		if result.Error == "" && !result.Skipped && result.MediaKey == "" && groupUseWebAdd {
+			// The album add needs the key. Without one the asset was marked
+			// as added although nothing had been sent.
+			result.Error = "gotohp returned no media key for this asset"
+		}
 		if result.Error != "" {
 			s.State.Set(mapping.ImmichAlbumID, assetID, AssetState{
 				Filename:   filename,
@@ -660,6 +731,7 @@ func (s *Service) uploadGroup(ctx context.Context, mapping AlbumMapping, group *
 				UploadedBy: group.key,
 				Status:     "skipped",
 				Error:      result.SkipReason,
+				UploadedAt: time.Now(),
 			})
 			summary.Skipped++
 			s.reportUpload(false, false)

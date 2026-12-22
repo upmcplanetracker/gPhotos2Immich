@@ -47,6 +47,9 @@ type Service struct {
 	State       State
 	Logger      *slog.Logger
 	StagingRoot string
+	// OnUploaded is called for every uploaded item. Immich v3 ignores the
+	// description sent with an upload, so the app writes it afterwards.
+	OnUploaded func(assetID, description string, duplicate bool)
 }
 
 // Request describes one private import.
@@ -147,7 +150,15 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 	}
 
 	items, err := s.Web.ListAlbumItems(ctx, albumKey)
-	if err != nil {
+	var partial *gphotosweb.PartialListError
+	if errors.As(err, &partial) {
+		// Import what could be read, and still report the run as failed.
+		defer func() {
+			if err == nil {
+				err = partial
+			}
+		}()
+	} else if err != nil {
 		return summary, fmt.Errorf("list Google Photos album: %w", err)
 	}
 	summary.Total = len(items)
@@ -162,6 +173,25 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 	}
 	defer os.RemoveAll(albumDir)
 	sinceSave := 0
+
+	// Items imported earlier may be missing from this Immich album: it can be
+	// new, recreated, or a second album with the same photos. Adding is
+	// idempotent, and skipping them silently left the album incomplete.
+	var known []string
+	for _, item := range items {
+		if assetID, ok := s.State.Get(req.StateNamespace + "gp_private_" + item.Key); ok && assetID != "" {
+			known = append(known, assetID)
+		}
+	}
+	if len(known) > 0 {
+		err := s.Immich.AddAssetsToAlbum(ctx, albumID, known)
+		var refused *immich.AlbumAddError
+		if errors.As(err, &refused) {
+			logger.Info("Some items imported earlier are no longer available in Immich and stay skipped", "items", len(refused.Failed))
+		} else if err != nil {
+			return summary, fmt.Errorf("add previously imported items to the Immich album: %w", err)
+		}
+	}
 
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
@@ -209,7 +239,7 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 			description = "Imported from Google Photos album: " + title
 		}
 
-		assetID, _, err := s.Immich.UploadAssetFromFile(ctx, downloadPath, filename, createdAt, description)
+		assetID, duplicate, err := s.Immich.UploadAssetFromFile(ctx, downloadPath, filename, createdAt, description)
 		if err != nil {
 			logger.Warn("Could not upload private Google Photos item to Immich", "media_key", item.Key, "error", err)
 			_ = os.Remove(downloadPath)
@@ -227,6 +257,9 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 				progress(summary)
 			}
 			continue
+		}
+		if s.OnUploaded != nil {
+			s.OnUploaded(assetID, description, duplicate)
 		}
 		s.State.Set(stateKey, assetID)
 		_ = os.Remove(downloadPath)

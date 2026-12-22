@@ -52,9 +52,12 @@ func (a *App) processPrivateAlbum(ctx context.Context, ac config.GooglePhotosCon
 	service := &privateimport.Service{
 		Web:         webSourceFor(cfg.WebCookiesFileFor(ac.ImmichAccountID)),
 		Immich:      scope.client,
-		State:       a.State,
+		State:       importState{SyncState: a.State, pending: a.pending},
 		Logger:      logger,
 		StagingRoot: filepath.Join(dataDir, "private-staging"),
+		OnUploaded: func(assetID, description string, duplicate bool) {
+			a.queueUploadDescription(ac.ImmichAccountID, assetID, description, duplicate)
+		},
 	}
 	return runPrivateImport(ctx, service, privateimport.Request{
 		AlbumKey:        ac.GoogleAlbumKey,
