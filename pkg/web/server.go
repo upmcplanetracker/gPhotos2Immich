@@ -101,7 +101,10 @@ type Server struct {
 	// Nil uses DefaultLibraryLister.
 	LibraryLister LibraryLister
 	library       libraryCache
-	preflight     preflightHooks
+	// accountsMu serializes account changes. Each one edits the live list and
+	// then writes the whole list, so two at once could drop one of them.
+	accountsMu sync.Mutex
+	preflight  preflightHooks
 }
 
 func NewServer(configPath string) *Server {
@@ -313,7 +316,10 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var raw map[string]json.RawMessage
-	_ = json.Unmarshal(body, &raw)
+	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
+		http.Error(w, "The body must be a JSON object", http.StatusBadRequest)
+		return
+	}
 	var removedAlbumKeys []string
 	if value, ok := raw["removedAlbumKeys"]; ok {
 		_ = json.Unmarshal(value, &removedAlbumKeys)
@@ -342,26 +348,36 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 		apiKey = existingCfg.ApiKey
 	}
 
-	// Update every field exposed in the UI, preserving any extra fields that
-	// were added to config.json by hand.
-	existingMap["apiURL"] = newCfg.ApiURL
+	// Update every submitted field exposed in the UI, preserving extra fields
+	// that were added to config.json by hand. A field that was not submitted
+	// keeps its stored value: a script that posts one setting must not reset
+	// the album list and everything else.
 	existingMap["apiKey"] = apiKey
-	existingMap["debug"] = newCfg.Debug
-	existingMap["workers"] = newCfg.Workers
-	existingMap["albumWorkers"] = newCfg.AlbumWorkers
-	existingMap["strictMetadata"] = newCfg.StrictMetadata
-	existingMap["skipVideos"] = newCfg.SkipVideos
-	existingMap["dataDir"] = newCfg.DataDir
-	existingMap["dedupMode"] = newCfg.DedupMode
-	existingMap["updateExistingMetadata"] = newCfg.UpdateExistingMetadata
-	existingMap["notifications"] = mergeNotifications(existingMap["notifications"], newCfg.Notifications, raw["notifications"])
-	if _, ok := raw["uiMode"]; ok {
-		existingMap["uiMode"] = newCfg.UIMode
+	for key, value := range map[string]any{
+		"apiURL":                 newCfg.ApiURL,
+		"debug":                  newCfg.Debug,
+		"workers":                newCfg.Workers,
+		"albumWorkers":           newCfg.AlbumWorkers,
+		"strictMetadata":         newCfg.StrictMetadata,
+		"skipVideos":             newCfg.SkipVideos,
+		"dataDir":                newCfg.DataDir,
+		"dedupMode":              newCfg.DedupMode,
+		"updateExistingMetadata": newCfg.UpdateExistingMetadata,
+		"uiMode":                 newCfg.UIMode,
+	} {
+		if _, ok := raw[key]; ok {
+			existingMap[key] = value
+		}
 	}
+	existingMap["notifications"] = mergeNotifications(existingMap["notifications"], newCfg.Notifications, raw["notifications"])
 	// Merge so fields the UI does not expose (binary and credential paths,
 	// retries, auto-update) are preserved.
-	existingMap["googleUpload"] = mergeGoogleUpload(existingMap["googleUpload"], newCfg.GoogleUpload)
-	existingMap["googlePhotos"] = mergeAlbumList(existingCfg.GooglePhotos, newCfg.GooglePhotos, removedAlbumKeys)
+	if _, ok := raw["googleUpload"]; ok {
+		existingMap["googleUpload"] = mergeGoogleUpload(existingMap["googleUpload"], newCfg.GoogleUpload)
+	}
+	if _, ok := raw["googlePhotos"]; ok {
+		existingMap["googlePhotos"] = mergeAlbumList(existingCfg.GooglePhotos, newCfg.GooglePhotos, removedAlbumKeys)
+	}
 	// Album discovery has its own card; an omitted block keeps the stored one.
 	if _, ok := raw["albumDiscovery"]; ok {
 		existingMap["albumDiscovery"] = newCfg.AlbumDiscovery

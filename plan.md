@@ -78,3 +78,70 @@ Checked with `quadlet -dryrun -user` (Podman 4.9.3).
 ## Configurable log heartbeat (Dec 2026)
 
 `LOG_HEARTBEAT_MINUTES` (default 60, 0 = off) replaces the fixed 1 h quiet period. Non-integers stop startup.
+
+---
+
+# Plan: boundary audit, second pass (Dec 2026)
+
+Same scope as the first audit. Its fixes were checked and hold; these are the gaps it left. "Loss" = silent data loss,
+"Crash" = process death or a permanent hang, "Dup" = repeated work.
+
+| ID | Kind | Where | Failure | Fix |
+|----|------|-------|---------|-----|
+| **Files** | | | | |
+| S1 | Loss | `app.processAlbum`, private import | Dedup state saved before the description queue; a kill in between marks the item done and drops its description for good. | Queue is always saved first. |
+| S2 | Loss | `pending-descriptions.json` | Unreadable (not corrupt) file was overwritten by the next save. | Saving is blocked, as for the other state files. |
+| S3 | Loss | `album-discovery.json` | A corrupt file failed every later scan; discovery was off for good. | Moved aside; new baseline that adds nothing. |
+| S4 | Dup | `fsutil.WriteFileAtomic` | A kill leaves its temp file; they pile up. | Removed at startup when older than 1 h. |
+| S5 | Crash/Dup | Upload staging | Immich file name used as a path: `/` leaves the staging directory, more than 255 bytes fails on every run. | Name reduced to one bounded path element. |
+| S6 | Loss | `POST /api/config` | A partial body reset every omitted field, including the album list; `null` emptied the config. | Omitted fields keep their value; non-objects get a 400. |
+| **Network** | | | | |
+| S7 | Loss | `AddAssetsToAlbum` | Immich answers 200 with per-asset errors; they were ignored. Private import recorded such items as done. | Results are read; `AlbumAddError`. |
+| S8 | Loss | `processAlbum` | A failed incremental album add was dropped and the album reported as successful. | Batch is sent again with the next flush; album fails if it never succeeds. |
+| S9 | Loss | Live and motion photos, import | A failed fetch or upload of the video imported the still alone; the item is then never revisited. | Transient failure fails the item (3 syncs, then the still alone). |
+| S10 | Loss | Live Photos, upload to Google | Same in the other direction. | Pair waits; still alone only when Immich says the video is gone. |
+| S11 | Dup | `immich.Client` upload | 120 s limit included sending the body: a large video never finished and restarted 4 times per sync. | No total limit; ends after 2 min without progress. |
+| S12 | Dup | `gphotosweb` download | Same with 2 min. | Same. |
+| S13 | Crash | All downloads | No read timeout: a silent connection blocked the sync loop forever. | `pkg/stall` watchdog. |
+| S14 | Crash | Album videos | Read into memory; several large ones get the container OOM-killed, and it meets them again after the restart. | Streamed to `import-staging/`. |
+| S15 | Dup | Immich upload | A 4xx was retried 3 times with the whole file. | Only timeouts, 429 and 5xx are retried. |
+| S16 | Dup | `skipVideos` | Every video was downloaded on every sync, then skipped. | Skipped before the download. |
+| S17 | Loss | Album scraper | Changed page format looked like an empty album, reported as success. An empty last page was reported as a failure on every sync; a repeated page token fetched 500 pages. | Unknown format is an error; pagination end and stalls are told apart. |
+| S18 | Crash | Google client | Unlimited redirects; `Retry-After` of any length was slept through. | 20 redirects; more than 5 min fails the request. |
+| S19 | Loss | `gphotosweb` RPC | A refused call (null data plus status) counted as success, so a refused album add was recorded as added. | Status is read. |
+| S20 | Loss | `ListAlbums`, `ListAlbumItems` | Malformed answers returned a short or empty list as complete; as discovery baseline this later auto-adds the missing albums. | Errors; single unreadable items are reported after importing the rest. |
+| S21 | Loss | Private download | A 200 with no body was imported as a 0-byte file. A failed metadata call gave a made-up name and date. | Both are errors. |
+| S22 | Loss | Private import | Known items were never added to a new or recreated Immich album; descriptions were sent only with the upload, which Immich v3 ignores. | Known items are re-added (idempotent); descriptions go through the queue. |
+| S23 | Loss | gotohp results | Failure without a message, or success without a media key for a shared album, counted as uploaded and added. | Both are failures. |
+| S24 | Dup | Skipped Live Photos | Original downloaded from Immich again every 15 min. | Retried once a day. |
+| S25 | Loss | Upload routing | Owner lookup failed: photo went to the fallback Google account. | Waits for the next run. |
+| S26 | Loss | Asset index | Index cut short by a pagination quirk was treated as complete; missing assets counted as deleted. | Marked truncated; absence proves nothing. |
+| S27 | Crash | Immich listings | One asset with a date Go cannot parse failed the whole library or album listing. | Lenient date. |
+| S28 | Loss | Preflight | A timeout or 5xx blocked albums like a rejected key. | Warning only. |
+| S29 | Loss | Preflight | Blocked albums stayed blocked until a config change or restart, even after new cookies. | Checked again when due. |
+| S30 | Dup/Loss | Descriptions | Failed updates waited for a restart; updates for deleted assets (Immich answers 400) were retried forever. | Retried each sync; 400 is final. |
+| **Time** | | | | |
+| S31 | Loss | `extractTimestamp` | Dates before 2000 were ignored and replaced by the upload date (scanned photos). | The item's own date is accepted from 1850. |
+| **Environment** | | | | |
+| S32 | Loss | `WEBUI_PASSWORD_FILE` | An empty file turned the login off. | Startup error. |
+| S33 | Crash | `PORT` | An invalid value fell back to 8080: healthy but unreachable. | Startup error. |
+| S34 | Loss | `TZ` | An unknown zone silently means UTC. | Warning. |
+| **Restarts** | | | | |
+| S35 | Crash | `main` | After a failed start (for example a 404 from a proxy that is still booting) the app waited for a config change forever. | Retries every 5 min. |
+| S36 | Loss | `syncback` | The primary browser session was only found after someone opened the Web UI, so scheduled shared-album uploads failed after a restart. | Account is read before the upload. |
+| S37 | Dup | Manual upload | Closing the tab or a proxy timeout killed it. | Detached from the request. |
+| S38 | Dup | Sync loop | Two entries with one link and different intervals synced in an endless loop. | Intervals compared per link. |
+| S39 | Crash | Item workers | A panic on one item restarts the process, which meets it again. | Fails the item only. |
+
+Also: account changes from the Web UI are serialized (two at once could drop one).
+
+## Known and accepted
+
+- Notifications are at-least-once: a lost response can repeat one.
+- A photo item whose `=dv` stream is a video without Apple tags is still imported as that video (upstream behavior; no
+  sample of a real photo that hits it).
+- A restart syncs every album at once. Nothing is downloaded twice, but each album is read again.
+
+## Rust port
+
+Not worth it. See the PR for the reasoning.

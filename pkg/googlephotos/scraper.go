@@ -1,14 +1,17 @@
 package googlephotos
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"log/slog"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -95,13 +98,18 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 	}
 
 	// Structure: [metadata, [item1, item2, ...], token, ...]
-	// Index 1 is usually the item list.
+	// Index 1 is usually the item list; null means an empty album.
 	var list []interface{}
 	if len(data) > 1 {
-		if l, ok := data[1].([]interface{}); ok {
-			list = l
+		l, ok := data[1].([]interface{})
+		if !ok && data[1] != nil {
+			// Reporting this as an empty album would hide that syncing has
+			// stopped working.
+			return nil, errors.New("the album page has no item list where one is expected; Google may have changed the page format")
 		}
+		list = l
 	}
+	itemList := list
 	// Fallback check
 	if list == nil && len(data) > 0 {
 		if l, ok := data[0].([]interface{}); ok {
@@ -115,6 +123,12 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 
 	// Parse initial batch of items from embedded page data
 	photos := parsePhotoItems(list, contributors)
+	if len(itemList) > 0 && len(photos) == 0 {
+		return nil, fmt.Errorf("none of the %d album items could be read; Google may have changed the page format", len(itemList))
+	}
+	if skipped := len(itemList) - len(photos); skipped > 0 {
+		client.logger.Warn("Some album items could not be read and are not synced", "items", skipped)
+	}
 
 	// Extract pagination tokens for fetching remaining album items
 	wiz := extractWizTokens(htmlContent)
@@ -175,7 +189,9 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 					incomplete = fmt.Errorf("album page %d could not be read, %d items found so far: %w", page+2, len(photos), fetchErr)
 					break
 				}
-				if len(nextPhotos) == 0 {
+				if nextToken != "" && (nextToken == continueToken || len(nextPhotos) == 0) {
+					// Google says there is more but does not deliver it.
+					incomplete = fmt.Errorf("album page %d did not advance, %d items found so far", page+2, len(photos))
 					break
 				}
 				photos = append(photos, nextPhotos...)
@@ -287,6 +303,22 @@ func normalizeTimestamp(t int64) int64 {
 		return t * 1000 // seconds to milliseconds
 	}
 	return t
+}
+
+// Pre-2000 dates that are certain to be milliseconds: 1850 to 1999, without the
+// four months around 1970 whose values also fit a timestamp in seconds.
+const (
+	minTakenMillis   = -3786825600000 // 1850-01-01
+	year2000Millis   = 946684800000
+	ambiguousSeconds = 10_000_000_000
+)
+
+// isPre2000Millis reports whether t, the item's own "taken" timestamp, is a
+// date before 2000, as scanned photos have. extractTimestamp ignores such small
+// numbers in the other fields, where they are not dates; doing the same here
+// replaced the date with the one the scan was uploaded on.
+func isPre2000Millis(t int64) bool {
+	return (t >= ambiguousSeconds && t < year2000Millis) || (t <= -ambiguousSeconds && t >= minTakenMillis)
 }
 
 func firstString(v interface{}) string {
@@ -658,9 +690,14 @@ func parseBatchResponse(body string, contributors map[string]string) ([]Photo, s
 
 		// Extract items from payload[1]
 		var photos []Photo
-		if len(payload) > 1 {
-			if items, ok := payload[1].([]interface{}); ok {
-				photos = parsePhotoItems(items, contributors)
+		if len(payload) > 1 && payload[1] != nil {
+			items, ok := payload[1].([]interface{})
+			if !ok {
+				return nil, "", errors.New("batchexecute response has no item list where one is expected")
+			}
+			photos = parsePhotoItems(items, contributors)
+			if len(items) > 0 && len(photos) == 0 {
+				return nil, "", fmt.Errorf("none of the %d items on the page could be read", len(items))
 			}
 		}
 
@@ -694,6 +731,11 @@ func deduplicatePhotos(photos []Photo) []Photo {
 // extractTimestamp extracts the best available timestamp from a scraped item
 func extractTimestamp(itemArr []interface{}) time.Time {
 	now := time.Now()
+	if len(itemArr) > 2 {
+		if t, ok := extractInt(itemArr[2]); ok && isPre2000Millis(t) {
+			return time.UnixMilli(t)
+		}
+	}
 	var candidates []int64
 
 	// Collect all plausible timestamps from the item
@@ -906,7 +948,18 @@ type ItemMedia struct {
 	Ext       string // extension for the primary asset, including the dot
 	VideoData []byte // motion/live video component, nil for plain images and videos
 	VideoExt  string // extension of the video component, including the dot
+	// Path is set instead of Data when a video was streamed to disk. The
+	// caller removes the file.
+	Path string
+	Size int64 // bytes in Path
+	// SidecarErr is set when the item may have a motion video that could not
+	// be fetched for a reason that may pass (network, 5xx). Data is valid.
+	SidecarErr error
 }
+
+// ErrNoSidecar means Google definitely has no motion video for an item, as
+// opposed to a failure to fetch it.
+var ErrNoSidecar = errors.New("no motion video")
 
 // DownloadItemMedia downloads one album item and classifies it using both the
 // item metadata from the album scrape and the downloaded bytes.
@@ -918,11 +971,64 @@ type ItemMedia struct {
 // Byte-based sniffing alone therefore misclassifies iPhone videos as live
 // photo sidecars, so the item metadata decides first and the bytes only
 // validate the result.
-func DownloadItemMedia(ctx context.Context, client *Client, p Photo) (ItemMedia, error) {
+//
+// With a non-empty spoolDir, videos are streamed into a file there instead of
+// being held in memory: a few multi-gigabyte videos at once otherwise get the
+// container killed, and it runs into the same videos again after the restart.
+func DownloadItemMedia(ctx context.Context, client *Client, p Photo, spoolDir string) (ItemMedia, error) {
 	if p.IsVideo {
+		if spoolDir != "" {
+			media, err := spoolVideo(ctx, client, p, spoolDir)
+			if err == nil || !errors.Is(err, ErrNoSidecar) {
+				return media, err
+			}
+			// =dv has no video stream; the in-memory path also tries =d.
+		}
 		return downloadVideoItem(ctx, client, p)
 	}
 	return downloadImageItem(ctx, client, p)
+}
+
+// spoolVideo streams the =dv payload of a video item into a new file in dir.
+func spoolVideo(ctx context.Context, client *Client, p Photo, dir string) (media ItemMedia, err error) {
+	resp, err := client.Get(ctx, p.URL+"=dv")
+	if err != nil {
+		return ItemMedia{}, fmt.Errorf("video download failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return ItemMedia{}, fmt.Errorf("video download returned status %d: %w", resp.StatusCode, ErrNoSidecar)
+	}
+	ct := resp.Header.Get("Content-Type")
+	body := bufio.NewReader(resp.Body)
+	head, peekErr := body.Peek(512)
+	if peekErr != nil && peekErr != io.EOF {
+		return ItemMedia{}, fmt.Errorf("failed to read video response body: %w", peekErr)
+	}
+	if err := checkMediaPayload(ct, head); err != nil {
+		return ItemMedia{}, err
+	}
+	if !isVideoBytes(head) && !strings.HasPrefix(strings.ToLower(ct), "video/") {
+		return ItemMedia{}, fmt.Errorf("=dv is not a video (type: %s): %w", ct, ErrNoSidecar)
+	}
+
+	file, err := os.CreateTemp(dir, "video-*")
+	if err != nil {
+		return ItemMedia{}, fmt.Errorf("create video staging file: %w", err)
+	}
+	size, err := io.Copy(file, body)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(file.Name())
+		return ItemMedia{}, fmt.Errorf("failed to store video: %w", err)
+	}
+	ext := extensionFromContentType(ct)
+	if ext == ".jpg" {
+		ext = ".mp4"
+	}
+	return ItemMedia{Kind: "video", Path: file.Name(), Size: size, Ext: ext}, nil
 }
 
 // downloadVideoItem fetches the playable stream of a video item. =d serves a
@@ -953,42 +1059,54 @@ func downloadVideoItem(ctx context.Context, client *Client, p Photo) (ItemMedia,
 // downloadImageItem fetches a photo item and detects sidecar live photo
 // video, preserving live-photo pairing behaviour for photos.
 func downloadImageItem(ctx context.Context, client *Client, p Photo) (ItemMedia, error) {
-	data, ext, isVideo, isLive, err := DownloadMedia(ctx, client, p.URL)
+	dl, err := downloadMedia(ctx, client, p.URL)
 	if err != nil {
 		return ItemMedia{}, err
 	}
-	if isVideo {
+	data, ext := dl.data, dl.ext
+	if dl.isVideo {
 		// Album metadata says photo, but the bytes are video (e.g. Google
 		// served a direct stream): trust the bytes for the primary asset.
 		return ItemMedia{Kind: "video", Data: data, Ext: ext}, nil
 	}
-	if !isLive {
-		return ItemMedia{Kind: "image", Data: data, Ext: ext}, nil
+	if !dl.isLive {
+		return ItemMedia{Kind: "image", Data: data, Ext: ext, SidecarErr: dl.sidecarErr}, nil
 	}
-	// Live photo: the image is the primary asset, and its =dv sidecar holds
-	// the paired video. The sidecar is fetched separately so the video bytes
-	// are available for the live-photo upload pair.
-	sidecarData, sidecarExt, err := DownloadMotionVideoSidecar(ctx, client, p.URL)
-	if err != nil {
-		// Keep the image as a plain photo when the sidecar is unavailable.
-		return ItemMedia{Kind: "image", Data: data, Ext: ext}, nil
-	}
-	return ItemMedia{Kind: "live", Data: data, Ext: ext, VideoData: sidecarData, VideoExt: sidecarExt}, nil
+	// Live photo: the image is the primary asset, and its =dv sidecar, fetched
+	// to classify the item, is the paired video.
+	return ItemMedia{Kind: "live", Data: data, Ext: ext, VideoData: dl.sidecar, VideoExt: dl.sidecarExt}, nil
+}
+
+// mediaDownload is the classified result of downloadMedia.
+type mediaDownload struct {
+	data            []byte
+	ext             string
+	isVideo, isLive bool
+	// sidecar is the =dv video of a live photo. sidecarErr is set when it
+	// could not be determined whether the item has one.
+	sidecar    []byte
+	sidecarExt string
+	sidecarErr error
 }
 
 // DownloadMedia downloads original media from Google Photos.
 // It always tries =d first so motion photos are fetched as their JPEG container
 // (e.g. *.MP.jpg) instead of the short motion-video stream from =dv.
 func DownloadMedia(ctx context.Context, client *Client, baseUrl string) ([]byte, string, bool, bool, error) {
+	dl, err := downloadMedia(ctx, client, baseUrl)
+	return dl.data, dl.ext, dl.isVideo, dl.isLive, err
+}
+
+func downloadMedia(ctx context.Context, client *Client, baseUrl string) (mediaDownload, error) {
 	// Always fetch =d first. For motion photos this is the image container file.
 	resp, err := client.Get(ctx, baseUrl+"=d")
 	if err != nil {
-		return nil, "", false, false, fmt.Errorf("download failed: %w", err)
+		return mediaDownload{}, fmt.Errorf("download failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		return nil, "", false, false, fmt.Errorf("download returned status %d", resp.StatusCode)
+		return mediaDownload{}, fmt.Errorf("download returned status %d", resp.StatusCode)
 	}
 
 	ct := resp.Header.Get("Content-Type")
@@ -997,29 +1115,29 @@ func DownloadMedia(ctx context.Context, client *Client, baseUrl string) ([]byte,
 	if strings.HasPrefix(strings.ToLower(ct), "video/") {
 		resp2, err := client.Get(ctx, baseUrl+"=dv")
 		if err != nil {
-			return nil, "", false, false, fmt.Errorf("video re-download failed: %w", err)
+			return mediaDownload{}, fmt.Errorf("video re-download failed: %w", err)
 		}
 		defer resp2.Body.Close()
 		if resp2.StatusCode == 200 {
 			videoCt := resp2.Header.Get("Content-Type")
 			videoData, err := io.ReadAll(resp2.Body)
 			if err != nil {
-				return nil, "", false, false, fmt.Errorf("failed to read video response body: %w", err)
+				return mediaDownload{}, fmt.Errorf("failed to read video response body: %w", err)
 			}
 			if err := checkMediaPayload(videoCt, videoData); err != nil {
-				return nil, "", false, false, err
+				return mediaDownload{}, err
 			}
 			ext := extensionFromContentType(videoCt)
-			return videoData, ext, true, false, nil
+			return mediaDownload{data: videoData, ext: ext, isVideo: true}, nil
 		}
 	}
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, "", false, false, fmt.Errorf("failed to read response body: %w", err)
+		return mediaDownload{}, fmt.Errorf("failed to read response body: %w", err)
 	}
 	if err := checkMediaPayload(ct, data); err != nil {
-		return nil, "", false, false, err
+		return mediaDownload{}, err
 	}
 
 	// If =d is actually a video item, prefer =dv for the original video stream.
@@ -1027,32 +1145,37 @@ func DownloadMedia(ctx context.Context, client *Client, baseUrl string) ([]byte,
 	if isVideo {
 		resp2, err := client.Get(ctx, baseUrl+"=dv")
 		if err != nil {
-			return nil, "", false, false, fmt.Errorf("video re-download failed: %w", err)
+			return mediaDownload{}, fmt.Errorf("video re-download failed: %w", err)
 		}
 		defer resp2.Body.Close()
 		if resp2.StatusCode == 200 {
 			videoCt := resp2.Header.Get("Content-Type")
 			videoData, err := io.ReadAll(resp2.Body)
 			if err != nil {
-				return nil, "", false, false, fmt.Errorf("failed to read video response body: %w", err)
+				return mediaDownload{}, fmt.Errorf("failed to read video response body: %w", err)
 			}
 			if err := checkMediaPayload(videoCt, videoData); err != nil {
-				return nil, "", false, false, err
+				return mediaDownload{}, err
 			}
 			ext := extensionFromContentType(videoCt)
-			return videoData, ext, true, false, nil
+			return mediaDownload{data: videoData, ext: ext, isVideo: true}, nil
 		}
 		// =dv failed, fall through and use the =d data as-is
 	}
 
 	// Some Google Photos shared-album video items may return an image poster on =d.
 	// Probe =dv and classify the result as either a live-photo sidecar or a standalone video.
+	var sidecarErr error
 	if !hasMotionPhotoXMP(data) {
-		if sidecarData, sidecarExt, sidecarErr := DownloadMotionVideoSidecar(ctx, client, baseUrl); sidecarErr == nil {
+		sidecarData, sidecarExt, err := DownloadMotionVideoSidecar(ctx, client, baseUrl)
+		if err == nil {
 			if isLikelyLivePhotoSidecar(sidecarData) {
-				return data, extensionFromContentType(ct), false, true, nil
+				return mediaDownload{data: data, ext: extensionFromContentType(ct), isLive: true, sidecar: sidecarData, sidecarExt: sidecarExt}, nil
 			}
-			return sidecarData, sidecarExt, true, false, nil
+			return mediaDownload{data: sidecarData, ext: sidecarExt, isVideo: true}, nil
+		}
+		if !errors.Is(err, ErrNoSidecar) {
+			sidecarErr = err
 		}
 	}
 
@@ -1060,7 +1183,7 @@ func DownloadMedia(ctx context.Context, client *Client, baseUrl string) ([]byte,
 	// If =dv retry failed but Content-Type indicated video, trust that classification.
 	isVideoFinal := strings.HasPrefix(strings.ToLower(ct), "video/") || isVideoBytes(data)
 	ext := extensionFromContentType(ct)
-	return data, ext, isVideoFinal, false, nil
+	return mediaDownload{data: data, ext: ext, isVideo: isVideoFinal, sidecarErr: sidecarErr}, nil
 }
 
 // checkMediaPayload rejects a 200 response that is not media: an empty body,
@@ -1109,7 +1232,9 @@ func isLikelyLivePhotoSidecar(data []byte) bool {
 	return false
 }
 
-// DownloadMotionVideoSidecar fetches the motion sidecar stream (if present) for an image item.
+// DownloadMotionVideoSidecar fetches the motion sidecar stream (if present) for
+// an image item. The error wraps ErrNoSidecar when there is none; any other
+// error means it could not be fetched now.
 func DownloadMotionVideoSidecar(ctx context.Context, client *Client, baseUrl string) ([]byte, string, error) {
 	resp, err := client.Get(ctx, baseUrl+"=dv")
 	if err != nil {
@@ -1118,7 +1243,7 @@ func DownloadMotionVideoSidecar(ctx context.Context, client *Client, baseUrl str
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		return nil, "", fmt.Errorf("sidecar download returned status %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("sidecar download returned status %d: %w", resp.StatusCode, ErrNoSidecar)
 	}
 
 	ct := resp.Header.Get("Content-Type")
@@ -1129,7 +1254,7 @@ func DownloadMotionVideoSidecar(ctx context.Context, client *Client, baseUrl str
 		buf := make([]byte, 512)
 		n, _ := io.ReadAtLeast(resp.Body, buf, 12)
 		if n > 0 && !isVideoMagicBytes(buf[:n]) {
-			return nil, "", fmt.Errorf("sidecar is not a video payload (type: %s)", ct)
+			return nil, "", fmt.Errorf("sidecar is not a video payload (type: %s): %w", ct, ErrNoSidecar)
 		}
 
 		rest, err := io.ReadAll(resp.Body)
@@ -1147,7 +1272,7 @@ func DownloadMotionVideoSidecar(ctx context.Context, client *Client, baseUrl str
 
 	isVideo := strings.HasPrefix(strings.ToLower(ct), "video/") || isVideoMagicBytes(data)
 	if !isVideo || len(data) <= 1024 {
-		return nil, "", fmt.Errorf("sidecar is not a valid video payload")
+		return nil, "", fmt.Errorf("sidecar is not a valid video payload: %w", ErrNoSidecar)
 	}
 
 	ext := extensionFromContentType(ct)

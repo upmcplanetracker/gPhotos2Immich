@@ -512,3 +512,26 @@ func (b blockingUploader) SyncAlbum(context.Context, upload.AlbumMapping) (uploa
 	<-b.block
 	return upload.Summary{}, nil
 }
+
+// After a container restart nobody has opened the Web UI yet. A scheduled
+// upload must still find the primary account's browser session.
+func TestSyncAlbumFindsPrimarySessionAfterRestart(t *testing.T) {
+	primary := &fakeWeb{available: true, albums: []gphotosweb.Album{{Key: "K", Shared: true}}}
+	service := New(Options{
+		Google:         &fakeGoogle{accounts: []string{"eric@example.com"}, version: "v1"},
+		Resolver:       &fakeResolver{info: AlbumInfo{MediaKey: "K"}},
+		Uploader:       &fakeUploader{},
+		Web:            primary,
+		WebCookiesPath: "./data/primary.txt",
+		WebFactory:     func(string) WebClient { return &fakeWeb{} },
+	})
+	cfg := testConfig()
+	cfg.Accounts = []config.AccountMapping{{ID: "eric", ImmichUserID: "u1", GoogleEmail: "eric@example.com"}}
+	if _, err := service.SyncAlbum(context.Background(), cfg, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	route, ok, _ := service.ResolveOwner("u1", true)
+	if !ok || route.SharedWriter != upload.SharedAlbumWriter(primary) {
+		t.Fatalf("route = %+v, want the primary session", route)
+	}
+}

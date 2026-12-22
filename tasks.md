@@ -29,3 +29,14 @@
 ## Configurable log heartbeat (Dec 2026)
 
 - [x] Env var, tests, docs
+
+# Tasks: boundary audit, second pass (see plan.md)
+
+- [x] S1 to S39 with tests; mutation checks on the central ones
+- [x] `ci.yml`: gofmt, vet, race tests, govulncheck (PR, master, weekly); PR trigger moved out of `docker-publish.yml`
+- [x] Docs: CONFIGURATION.md, docs/SETUP.md
+
+### Not verifiable here
+
+- [ ] Live Google and Immich: `GP2IMMICH_INTEGRATION=1 go test ./pkg/googlephotos -run Integration`, then one sync on pihole1.
+- [ ] S19 relies on the usual batchexecute error format (status at index 5); check with a refused album add.

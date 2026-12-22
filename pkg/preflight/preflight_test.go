@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -275,7 +274,7 @@ func TestRunCookies(t *testing.T) {
 	cfg.GooglePhotos = append(cfg.GooglePhotos, private)
 	// Eric's session expired but no private album uses it; Missy has none
 	// saved and imports a private album; Grandpa never set one up.
-	h.cookies[cfg.WebCookiesFileFor("eric")] = fakeWebState{available: true, err: errors.New("redirected to sign-in")}
+	h.cookies[cfg.WebCookiesFileFor("eric")] = fakeWebState{available: true, err: gphotosweb.ErrNoSession}
 
 	report := h.runner(cfg).Run(context.Background())
 
@@ -303,7 +302,7 @@ func TestRunRejectedSessionBlocksPrivateAlbum(t *testing.T) {
 	cfg := baseConfig(h)
 	private := config.GooglePhotosConfig{GoogleAlbumKey: "AF1QipKEY", AlbumName: "Private"}
 	cfg.GooglePhotos = []config.GooglePhotosConfig{private}
-	h.cookies[cfg.WebCookiesFileFor("")] = fakeWebState{available: true, err: errors.New("signed out")}
+	h.cookies[cfg.WebCookiesFileFor("")] = fakeWebState{available: true, err: gphotosweb.ErrNoSession}
 
 	report := h.runner(cfg).Run(context.Background())
 
@@ -419,5 +418,26 @@ func TestDescribeError(t *testing.T) {
 	}
 	if got := describeError(context.DeadlineExceeded); got != "timed out" {
 		t.Fatalf("deadline = %q", got)
+	}
+}
+
+// A timeout or a 5xx says nothing about a key or a session. Only a definite
+// rejection may keep albums from syncing.
+func TestTransientErrorsBlockNothing(t *testing.T) {
+	h := newHarness(t)
+	cfg := baseConfig(h)
+	cfg.GooglePhotos = []config.GooglePhotosConfig{
+		{URL: h.server.URL + "/share/ok", ImmichAccountID: "missy"},
+		{GoogleAlbumKey: "PRIVATE"},
+	}
+	h.users["key-eric"] = fakeUser{id: "u-eric"}
+	h.users["key-missy"] = fakeUser{err: &immich.HTTPError{StatusCode: 502, Status: "502 Bad Gateway"}}
+	h.cookies[cfg.WebCookiesFileFor("")] = fakeWebState{available: true, err: context.DeadlineExceeded}
+	report := h.runner(cfg).Run(context.Background())
+	if keys := report.BlockedKeys(); len(keys) != 0 {
+		t.Fatalf("blocked = %v, checks = %+v", keys, report.Checks)
+	}
+	if report.Warn < 2 {
+		t.Fatalf("the failed checks must still be shown: %+v", report.Checks)
 	}
 }

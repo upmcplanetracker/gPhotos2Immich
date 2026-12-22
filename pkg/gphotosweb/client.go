@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"warreth.dev/gphotos2immich/pkg/fsutil"
+	"warreth.dev/gphotos2immich/pkg/stall"
 )
 
 const (
@@ -40,6 +41,18 @@ const (
 
 // ErrNoSession is the typed form of ErrSessionExpired.
 var ErrNoSession = errors.New(ErrSessionExpired)
+
+// transferIdle is how long a download may move no data. It is a variable so
+// tests can shorten it.
+var transferIdle = stall.DefaultIdle
+
+// PartialListError is returned together with the items that could be read when
+// some items of an album have an unknown format.
+type PartialListError struct{ Unreadable int }
+
+func (e *PartialListError) Error() string {
+	return fmt.Sprintf("%d album item(s) could not be read from the Google Photos response", e.Unreadable)
+}
 
 // Album is one album in the signed-in account's album list.
 type Album struct {
@@ -262,23 +275,32 @@ func (c *Client) ListAlbums(ctx context.Context) ([]Album, error) {
 		if err := json.Unmarshal(data, &response); err != nil {
 			return nil, fmt.Errorf("parse album list: %w", err)
 		}
+		// Every shortened list is an error: album discovery would record it as
+		// the baseline and add the missing albums as new ones later.
 		if len(response) == 0 {
-			break
+			return nil, fmt.Errorf("album list response is empty (page %d)", pageNum+1)
 		}
 		var rawAlbums []json.RawMessage
 		if err := json.Unmarshal(response[0], &rawAlbums); err != nil {
 			return nil, fmt.Errorf("parse album list items: %w", err)
 		}
+		before := len(albums)
 		for _, raw := range rawAlbums {
 			if album, ok := parseAlbum(raw); ok {
 				albums = append(albums, album)
 			}
 		}
+		if len(rawAlbums) > 0 && len(albums) == before {
+			return nil, fmt.Errorf("none of the %d albums on page %d could be read", len(rawAlbums), pageNum+1)
+		}
 		if len(response) < 2 || string(response[1]) == "null" {
 			break
 		}
 		var next string
-		if err := json.Unmarshal(response[1], &next); err != nil || next == "" {
+		if err := json.Unmarshal(response[1], &next); err != nil {
+			return nil, fmt.Errorf("parse album list page token: %w", err)
+		}
+		if next == "" {
 			break
 		}
 		if next == page {
@@ -445,7 +467,8 @@ func (c *Client) AlbumMediaKeys(ctx context.Context, albumKey string) (map[strin
 }
 
 // ListAlbumItems returns the items in one album, including every page. It is
-// used by the experimental private-album import.
+// used by the experimental private-album import. When single items cannot be
+// parsed, the others are returned together with a *PartialListError.
 func (c *Client) ListAlbumItems(ctx context.Context, albumKey string) ([]MediaItem, error) {
 	albumKey = strings.TrimSpace(albumKey)
 	if albumKey == "" {
@@ -453,6 +476,7 @@ func (c *Client) ListAlbumItems(ctx context.Context, albumKey string) ([]MediaIt
 	}
 	items := make([]MediaItem, 0)
 	seen := make(map[string]bool)
+	unreadable := 0
 	var page any
 	pageNum := 0
 	for ; pageNum < maxAlbumItemPages; pageNum++ {
@@ -465,7 +489,7 @@ func (c *Client) ListAlbumItems(ctx context.Context, albumKey string) ([]MediaIt
 			return nil, fmt.Errorf("parse album items: %w", err)
 		}
 		if len(response) < 2 {
-			break
+			return nil, fmt.Errorf("album items response has no item list (page %d)", pageNum+1)
 		}
 		var rawItems []json.RawMessage
 		if err := json.Unmarshal(response[1], &rawItems); err != nil {
@@ -473,7 +497,11 @@ func (c *Client) ListAlbumItems(ctx context.Context, albumKey string) ([]MediaIt
 		}
 		for _, raw := range rawItems {
 			item, ok := parseMediaItem(raw)
-			if !ok || seen[item.Key] {
+			if !ok {
+				unreadable++
+				continue
+			}
+			if seen[item.Key] {
 				continue
 			}
 			seen[item.Key] = true
@@ -483,7 +511,10 @@ func (c *Client) ListAlbumItems(ctx context.Context, albumKey string) ([]MediaIt
 			break
 		}
 		var next string
-		if err := json.Unmarshal(response[2], &next); err != nil || next == "" {
+		if err := json.Unmarshal(response[2], &next); err != nil {
+			return nil, fmt.Errorf("parse album page token: %w", err)
+		}
+		if next == "" {
 			break
 		}
 		if next == page {
@@ -493,6 +524,9 @@ func (c *Client) ListAlbumItems(ctx context.Context, albumKey string) ([]MediaIt
 	}
 	if pageNum == maxAlbumItemPages {
 		return nil, fmt.Errorf("album has more than %d pages; stopping instead of importing a partial album", maxAlbumItemPages)
+	}
+	if unreadable > 0 {
+		return items, &PartialListError{Unreadable: unreadable}
 	}
 	return items, nil
 }
@@ -513,7 +547,7 @@ func parseMediaItem(raw json.RawMessage) (MediaItem, bool) {
 			item.ThumbURL = rawString(thumb, 0)
 		}
 	}
-	if ms := rawInt64(fields, 2); ms > 0 {
+	if ms := rawInt64(fields, 2); ms != 0 {
 		item.TakenAt = time.UnixMilli(ms).UTC()
 	}
 	for i := len(fields) - 1; i >= 0; i-- {
@@ -543,7 +577,9 @@ func (c *Client) GetMediaInfo(ctx context.Context, mediaKey string) (MediaInfo, 
 		{ID: "fDcn4b", Payload: []any{mediaKey, 1, nil, nil, 1}},
 		{ID: "VrseUb", Payload: []any{mediaKey, nil, nil, nil, nil}},
 	})
-	if err != nil && len(results) == 0 {
+	if err != nil {
+		// With one of the two answers missing, the item would be imported
+		// under a made-up name and date. It is retried on the next run.
 		return MediaInfo{}, err
 	}
 
@@ -557,7 +593,7 @@ func (c *Client) GetMediaInfo(ctx context.Context, mediaKey string) (MediaInfo, 
 			}
 			info.Filename = rawString(record, 2)
 			info.Description = rawString(record, 1)
-			if ms := rawInt64(record, 3); ms > 0 {
+			if ms := rawInt64(record, 3); ms != 0 {
 				info.TakenAt = time.UnixMilli(ms).UTC()
 			}
 			info.Size = rawInt64(record, 5)
@@ -610,7 +646,18 @@ func (c *Client) DownloadMediaToFile(ctx context.Context, mediaKey, destPath str
 		return info, clientErr
 	}
 
+	// The two-minute limit of the RPC client covers the whole body, so a large
+	// original was cut off and started over on every run. Downloads end when
+	// no data arrives instead.
+	downloadClient := *httpClient
+	downloadClient.Timeout = 0
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watchdog := stall.NewWatchdog(cancel, transferIdle)
+	defer watchdog.Pause()
+
 	download := func(withCookies bool) (*http.Response, error) {
+		watchdog.Touch()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.DownloadURL, nil)
 		if err != nil {
 			return nil, err
@@ -622,7 +669,8 @@ func (c *Client) DownloadMediaToFile(ctx context.Context, mediaKey, destPath str
 				req.AddCookie(cookie)
 			}
 		}
-		return httpClient.Do(req)
+		resp, err := downloadClient.Do(req)
+		return resp, watchdog.Err(err)
 	}
 
 	resp, err := download(false)
@@ -636,6 +684,7 @@ func (c *Client) DownloadMediaToFile(ctx context.Context, mediaKey, destPath str
 			return info, fmt.Errorf("download Google Photos item with cookies: %w", err)
 		}
 	}
+	resp.Body = stall.Body(resp.Body, watchdog)
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -646,8 +695,13 @@ func (c *Client) DownloadMediaToFile(ctx context.Context, mediaKey, destPath str
 		return info, fmt.Errorf("Google returned %s instead of the original file; refresh the browser session and include the googleusercontent.com cookies if Google asks for them", contentType)
 	}
 
-	if _, err := fsutil.CopyToFile(destPath, resp.Body, 0644); err != nil {
+	n, err := fsutil.CopyToFile(destPath, resp.Body, 0644)
+	if err != nil {
 		return info, fmt.Errorf("write download: %w", err)
+	}
+	if n == 0 {
+		_ = os.Remove(destPath)
+		return info, errors.New("Google returned an empty file")
 	}
 	return info, nil
 }
@@ -867,6 +921,15 @@ func parseRPCResponses(body []byte) (map[string]json.RawMessage, error) {
 					continue
 				}
 				if string(entry[2]) == "null" {
+					// A failed call has no data and a status such as [7] at
+					// index 5. Without this check a refused album add counted
+					// as done and was never retried.
+					if code := rpcStatus(entry); code != 0 {
+						if firstErr == nil {
+							firstErr = rpcStatusError(id, code)
+						}
+						continue
+					}
 					results[id] = json.RawMessage("null")
 					continue
 				}
@@ -888,6 +951,28 @@ func parseRPCResponses(body []byte) (map[string]json.RawMessage, error) {
 		return nil, firstErr
 	}
 	return results, firstErr
+}
+
+// rpcStatus returns the error code of a wrb.fr entry, or 0 when it has none.
+func rpcStatus(entry []json.RawMessage) int {
+	if len(entry) <= 5 {
+		return 0
+	}
+	var status []json.RawMessage
+	if json.Unmarshal(entry[5], &status) != nil {
+		return 0
+	}
+	return rawInt(status, 0)
+}
+
+// rpcUnauthenticated is the google.rpc code for a missing or expired sign-in.
+const rpcUnauthenticated = 16
+
+func rpcStatusError(id string, code int) error {
+	if code == rpcUnauthenticated {
+		return ErrNoSession
+	}
+	return fmt.Errorf("Google Photos RPC %s failed with status %d", id, code)
 }
 
 // jarFromCookies parses a Netscape cookies.txt and builds a cookie jar. Google

@@ -152,7 +152,9 @@ func TestImportSkipsKnownItems(t *testing.T) {
 	if summary.Total != 2 || summary.Imported != 1 || summary.Skipped != 1 || summary.Failed != 0 {
 		t.Fatalf("summary = %#v", summary)
 	}
-	if len(immich.uploads) != 1 || len(immich.added) != 1 || immich.added[0] != "asset-two.jpg" {
+	// The known item is not uploaded again, but it is (re-)added: the target
+	// album may be new.
+	if len(immich.uploads) != 1 || len(immich.added) != 2 || immich.added[0] != "existing" || immich.added[1] != "asset-two.jpg" {
 		t.Fatalf("uploads = %#v added = %#v", immich.uploads, immich.added)
 	}
 	if state.values["gp_private_m2"] != "asset-two.jpg" {
@@ -402,5 +404,48 @@ func TestManagerShutdownWaitsForJob(t *testing.T) {
 	}
 	if _, err := manager.Start(context.Background(), Request{AlbumKey: "M"}); err == nil {
 		t.Fatal("a shut-down manager must not start new jobs")
+	}
+}
+
+type refusingImmich struct{ fakeImmich }
+
+func (r *refusingImmich) AddAssetsToAlbum(ctx context.Context, albumID string, ids []string) error {
+	for _, id := range ids {
+		if id == "deleted" {
+			return &immich.AlbumAddError{Failed: map[string]string{"deleted": "not_found"}}
+		}
+	}
+	return r.fakeImmich.AddAssetsToAlbum(ctx, albumID, ids)
+}
+
+type partialWeb struct{ fakeWeb }
+
+func (p *partialWeb) ListAlbumItems(ctx context.Context, key string) ([]gphotosweb.MediaItem, error) {
+	items, _ := p.fakeWeb.ListAlbumItems(ctx, key)
+	return items, &gphotosweb.PartialListError{Unreadable: 1}
+}
+
+func TestImportReportsUploadsAndUnreadableItems(t *testing.T) {
+	items, infos, downloads := testItems()
+	st := &fakeState{values: map[string]string{"gp_private_m1": "deleted"}}
+	var described []string
+	service := &Service{
+		Web:         &partialWeb{fakeWeb{items: items, infos: infos, downloads: downloads}},
+		Immich:      &refusingImmich{},
+		State:       st,
+		StagingRoot: t.TempDir(),
+		OnUploaded:  func(id, description string, _ bool) { described = append(described, id+": "+description) },
+	}
+	summary, err := service.Import(context.Background(), Request{AlbumKey: "P", AlbumTitle: "Trip", ImmichAlbumID: "a"}, nil)
+	var partial *gphotosweb.PartialListError
+	if !errors.As(err, &partial) {
+		t.Fatalf("err = %v, want the unreadable item reported", err)
+	}
+	// The deleted known item does not stop the rest of the album.
+	if summary.Imported != 1 || summary.Skipped != 1 || st.saved == 0 {
+		t.Fatalf("summary = %+v saved = %d", summary, st.saved)
+	}
+	if len(described) != 1 || described[0] != "asset-two.jpg: Imported from Google Photos album: Trip" {
+		t.Fatalf("described = %v", described)
 	}
 }

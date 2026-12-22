@@ -69,12 +69,54 @@ func dirWritable(dir string) bool {
 	return true
 }
 
-// webPort returns PORT, defaulting to 8080.
-func webPort() int {
-	if p, err := strconv.Atoi(strings.TrimSpace(os.Getenv("PORT"))); err == nil && p > 0 {
-		return p
+// webPort returns PORT, defaulting to 8080. An unusable value is an error: the
+// UI on another port than the published one looks healthy but is unreachable.
+func webPort() (int, error) {
+	value := strings.TrimSpace(os.Getenv("PORT"))
+	if value == "" {
+		return 8080, nil
 	}
-	return 8080
+	p, err := strconv.Atoi(value)
+	if err != nil || p < 1 || p > 65535 {
+		return 0, fmt.Errorf("PORT must be a number from 1 to 65535, got %q", value)
+	}
+	return p, nil
+}
+
+// checkTimeZone reports a TZ value the Go runtime does not know. It silently
+// uses UTC for one, so log times and dates would be off without a hint.
+func checkTimeZone() error {
+	tz := strings.TrimPrefix(os.Getenv("TZ"), ":")
+	if tz == "" {
+		return nil
+	}
+	if strings.HasPrefix(tz, "/") {
+		_, err := os.Stat(tz)
+		return err
+	}
+	_, err := time.LoadLocation(tz)
+	return err
+}
+
+// startRetryDelay is how long to wait before starting the app again after it
+// failed to start or stopped with an error.
+const startRetryDelay = 5 * time.Minute
+
+// waitForRetry blocks until the configuration changes or delay has passed. It
+// returns false on shutdown. Waiting for a configuration change alone left
+// syncing off for good when Immich answered with an error during a restart of
+// its reverse proxy, although nothing in the configuration was wrong.
+func waitForRetry(ctx context.Context, reload <-chan struct{}, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-reload:
+		return true
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // healthcheck implements the "healthcheck" subcommand used by the container
@@ -87,13 +129,17 @@ func healthcheck() int {
 	} else if disabled {
 		return 0
 	}
+	port, err := webPort()
+	if err != nil {
+		return 1
+	}
 	host := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
 	switch host {
 	case "", "0.0.0.0", "::", "[::]":
 		host = "127.0.0.1"
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get("http://" + web.ListenAddr(host, webPort()) + web.HealthPath)
+	resp, err := client.Get("http://" + web.ListenAddr(host, port) + web.HealthPath)
 	if err != nil {
 		return 1
 	}
@@ -192,7 +238,13 @@ func main() {
 	if err != nil {
 		fatalf("%v", err)
 	}
-	port := webPort()
+	port, err := webPort()
+	if err != nil {
+		fatalf("%v", err)
+	}
+	if err := checkTimeZone(); err != nil {
+		log.Printf("Warning: TZ=%q is not a known time zone, so UTC is used: %v", os.Getenv("TZ"), err)
+	}
 
 	// Config writes from the Web UI journal through the data volume when the
 	// config file cannot be replaced atomically (single-file bind mount).
@@ -377,13 +429,10 @@ func main() {
 			if !disableWebUI {
 				log.Printf("Please verify configuration via the web UI at http://localhost:%d\n", port)
 				log.Println("Waiting for configuration update...")
-
-				select {
-				case <-reloadCh:
-					continue
-				case <-rootCtx.Done():
+				if !waitForRetry(rootCtx, reloadCh, startRetryDelay) {
 					return
 				}
+				continue
 			} else {
 				fatalf("Invalid configuration and Web UI is disabled. Exiting.")
 			}
@@ -393,13 +442,11 @@ func main() {
 		if err != nil {
 			log.Printf("Error initializing app: %v\n", err)
 			if !disableWebUI {
-				log.Println("Waiting for configuration update...")
-				select {
-				case <-reloadCh:
-					continue
-				case <-rootCtx.Done():
+				log.Printf("Retrying in %s, or sooner after a configuration update...", startRetryDelay)
+				if !waitForRetry(rootCtx, reloadCh, startRetryDelay) {
 					return
 				}
+				continue
 			} else {
 				fatalf("Failed to initialize and Web UI is disabled. Exiting.")
 			}
@@ -442,13 +489,11 @@ func main() {
 			if err != nil {
 				log.Printf("Sync error: %v\n", err)
 				if !disableWebUI {
-					log.Println("Waiting for configuration update...")
-					select {
-					case <-reloadCh:
-						continue
-					case <-rootCtx.Done():
+					log.Printf("Retrying in %s, or sooner after a configuration update...", startRetryDelay)
+					if !waitForRetry(rootCtx, reloadCh, startRetryDelay) {
 						return
 					}
+					continue
 				} else {
 					fatalf("Fatal sync error with Web UI disabled. Exiting.")
 				}

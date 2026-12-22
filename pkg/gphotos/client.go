@@ -66,6 +66,9 @@ func NewCLIClient(binary, configPath string) *CLIClient {
 
 func (c *CLIClient) run(ctx context.Context, stdin string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, c.Binary, args...)
+	// After a cancel, do not wait forever for a child that keeps the output
+	// pipes open.
+	cmd.WaitDelay = 10 * time.Second
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -255,6 +258,10 @@ func (c *CLIClient) Upload(ctx context.Context, req UploadRequest) ([]UploadResu
 
 	results := make([]UploadResult, 0, len(summary.Results))
 	for _, item := range summary.Results {
+		if !item.Success && !item.Skipped && item.Error == "" {
+			// Without this the file counts as uploaded and is never retried.
+			item.Error = "gotohp reported a failure without a reason"
+		}
 		results = append(results, UploadResult{
 			Path:        item.Path,
 			Paths:       item.Paths,

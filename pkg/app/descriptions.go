@@ -30,7 +30,13 @@ type pendingDescriptions struct {
 	mu     sync.Mutex
 	path   string
 	items  map[string]pendingDescription
+	// failed holds the keys of updates that no worker has queued any more:
+	// the write failed, or the in-memory queue was full.
+	failed map[string]bool
 	dirty  bool
+	// saveBlocked is set when the existing file could not be read; saving
+	// would replace updates that were never loaded.
+	saveBlocked error
 }
 
 var (
@@ -66,7 +72,11 @@ func (p *pendingDescriptions) load() (string, error) {
 		if os.IsNotExist(err) {
 			return "", nil
 		}
-		return "", fmt.Errorf("read pending descriptions: %w", err)
+		err = fmt.Errorf("read pending descriptions: %w", err)
+		p.mu.Lock()
+		p.saveBlocked = fmt.Errorf("not saving pending descriptions: %w", err)
+		p.mu.Unlock()
+		return "", err
 	}
 	var list []pendingDescription
 	if err := json.Unmarshal(data, &list); err != nil {
@@ -112,6 +122,40 @@ func (p *pendingDescriptions) done(item pendingDescription) {
 	}
 }
 
+// markFailed keeps an update for another attempt by the next sync cycle.
+func (p *pendingDescriptions) markFailed(item pendingDescription) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := pendingKey(item.Account, item.AssetID)
+	if _, ok := p.items[key]; !ok {
+		return
+	}
+	if p.failed == nil {
+		p.failed = make(map[string]bool)
+	}
+	p.failed[key] = true
+}
+
+// takeFailed returns the updates to attempt again and clears their mark.
+func (p *pendingDescriptions) takeFailed() []pendingDescription {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []pendingDescription
+	for key := range p.failed {
+		if item, ok := p.items[key]; ok {
+			out = append(out, item)
+		}
+	}
+	p.failed = nil
+	return out
+}
+
 // list returns the queued updates in a stable order.
 func (p *pendingDescriptions) list() []pendingDescription {
 	if p == nil {
@@ -140,6 +184,11 @@ func (p *pendingDescriptions) save() error {
 	p.saveMu.Lock()
 	defer p.saveMu.Unlock()
 	p.mu.Lock()
+	if p.saveBlocked != nil {
+		err := p.saveBlocked
+		p.mu.Unlock()
+		return err
+	}
 	if !p.dirty {
 		p.mu.Unlock()
 		return nil

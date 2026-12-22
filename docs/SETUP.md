@@ -14,7 +14,7 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 - **Crash safety.** State files are written atomically and flushed; damaged ones are moved aside instead of overwritten; interrupted imports, private imports and Google uploads resume instead of starting over; a `config.json` write cut short by a restart is finished on the next start; album creation never makes duplicates after a timeout or a failed album listing. Details in [Data files and crash safety](../CONFIGURATION.md#data-files-and-crash-safety).
 - **Per-account imports.** An album with an import owner is imported entirely with that account's Immich key (uploads, album, descriptions), into that person's library.
 - **Preflight checks.** At startup, after config changes and from a dashboard button, the app checks every Immich key (and that it belongs to the right user), key permissions, each Google browser session, every shared album link and ntfy. A failed check skips only the albums that depend on it.
-- **amd64-only image** at `ghcr.io/upmcplanetracker/gphotos2immich`. CI is trimmed to the Docker build plus Dependabot.
+- **amd64-only image** at `ghcr.io/upmcplanetracker/gphotos2immich`. CI runs format, vet, race tests and govulncheck; Dependabot updates the dependencies.
   There is no arm64 image because the bundled Immich → Google Photos uploader, [gotohp](https://github.com/xob0t/gotohp), only publishes a Linux amd64 binary. An arm64 image would mean building gotohp from source, and I have no arm64 hardware to test it. If you run arm64 and are willing to test, open an issue.
 
 ## Install
@@ -147,14 +147,15 @@ To switch it:
 ## Development
 
 ```bash
+gofmt -l .
 go vet ./...
-go test ./...
+go test -race ./...
 docker build -t gphotos2immich .
 ```
 
 ### Releasing an image
 
-Merges to `master` don't build an image; pull requests only run vet and tests. To publish, push a version tag:
+Merges to `master` don't build an image. Pull requests and merges run `ci.yml` (gofmt, vet, race tests, govulncheck). To publish, push a version tag:
 
 ```bash
 git tag v1.1.0 && git push origin v1.1.0

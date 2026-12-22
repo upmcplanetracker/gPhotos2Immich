@@ -140,14 +140,21 @@ func (s *Service) Scan(ctx context.Context) (Result, error) {
 	}
 	result.Albums = len(albums)
 
-	st, err := loadState(statePath)
+	st, damaged, err := loadState(statePath)
 	if err != nil {
 		return result, err
+	}
+	if damaged != "" {
+		s.logger().Error("Album discovery state was unreadable; it was moved aside and a new baseline is recorded. Share-linked albums created since the last scan are not added automatically",
+			"moved_to", damaged)
 	}
 	if st.Account != account {
 		st = state{Account: account}
 		result.Baseline = true
 	}
+	// Without the old state it is unknown which albums the user removed, so
+	// a replacement baseline never adds anything.
+	addExisting := discovery.AddExisting && damaged == ""
 	seen := make(map[string]bool, len(st.Seen))
 	for _, key := range st.Seen {
 		seen[key] = true
@@ -170,7 +177,7 @@ func (s *Service) Scan(ctx context.Context) (Result, error) {
 		switch {
 		case config.AlbumListContains(cfg.GooglePhotos, entry):
 			seen[key] = true
-		case result.Baseline && !discovery.AddExisting:
+		case result.Baseline && !addExisting:
 			seen[key] = true
 		case entry.URL == "":
 			// No share link yet. Not marked seen, so it is picked up once the
@@ -198,7 +205,7 @@ func (s *Service) Scan(ctx context.Context) (Result, error) {
 		return result, err
 	}
 
-	if result.Baseline && !discovery.AddExisting {
+	if result.Baseline && !addExisting {
 		s.logger().Info("Album discovery recorded a baseline; only albums created from now on are added", "albums", len(albums))
 		progress.AddEvent("info", "discovery", "Album discovery baseline recorded", map[string]any{"albums": len(albums)})
 	}
@@ -219,19 +226,26 @@ func dataDir(cfg *config.Config) string {
 	return "./data"
 }
 
-func loadState(path string) (state, error) {
+// loadState reads the seen-album store. A file that cannot be parsed is moved
+// aside and its new name returned; failing instead would stop discovery for
+// good, because every later scan reads the same file.
+func loadState(path string) (state, string, error) {
 	var st state
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return st, nil
+			return st, "", nil
 		}
-		return st, fmt.Errorf("read album discovery state: %w", err)
+		return st, "", fmt.Errorf("read album discovery state: %w", err)
 	}
 	if err := json.Unmarshal(data, &st); err != nil {
-		return state{}, fmt.Errorf("parse album discovery state: %w", err)
+		moved, qErr := fsutil.Quarantine(path)
+		if qErr != nil {
+			return state{}, "", fmt.Errorf("parse album discovery state: %v; %w", err, qErr)
+		}
+		return state{}, moved, nil
 	}
-	return st, nil
+	return st, "", nil
 }
 
 func saveState(path string, st state, seen map[string]bool) error {

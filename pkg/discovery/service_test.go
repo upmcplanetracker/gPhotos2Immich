@@ -3,6 +3,8 @@ package discovery
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"warreth.dev/gphotos2immich/pkg/config"
@@ -140,5 +142,26 @@ func TestListErrorIsReturned(t *testing.T) {
 	}
 	if _, err := h.svc.Scan(context.Background()); !errors.Is(err, gphotosweb.ErrNoSession) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A damaged state file must neither stop discovery for good nor bring back
+// albums the user removed.
+func TestDamagedStateStartsNewBaseline(t *testing.T) {
+	h := newHarness(t, config.AlbumDiscoveryConfig{Enabled: true, AddExisting: true})
+	path := filepath.Join(h.cfg.DataDir, stateFile)
+	if err := os.WriteFile(path, []byte(`{"account":"./da`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h.library = []gphotosweb.Album{{Key: "REMOVED", ShareURL: "https://l/r"}}
+	if result := h.scan(t); !result.Baseline || len(result.Added) != 0 {
+		t.Fatalf("result = %+v", result)
+	}
+	if moved, _ := filepath.Glob(path + ".corrupt-*"); len(moved) != 1 {
+		t.Fatalf("damaged file not kept: %v", moved)
+	}
+	h.library = append(h.library, gphotosweb.Album{Key: "NEW", ShareURL: "https://l/n"})
+	if added := h.scan(t).Added; len(added) != 1 || added[0].GoogleAlbumKey != "NEW" {
+		t.Fatalf("added = %+v", added)
 	}
 }
