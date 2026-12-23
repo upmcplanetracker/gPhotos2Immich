@@ -56,6 +56,8 @@ type App struct {
 	// be fetched (see retryMotionVideo).
 	sidecarMu     sync.Mutex
 	sidecarMisses map[string]int
+	// reported remembers the album failures that were notified.
+	reported notify.Repeats
 	// nextSync is when the sync loop next runs an album, for the heartbeat.
 	// Zero while a cycle runs or when nothing is scheduled.
 	nextSync atomic.Pointer[time.Time]
@@ -81,6 +83,10 @@ type descriptionUpdate struct {
 	// account is the album's immichAccountId ("" = primary). It selects the
 	// client that owns the asset, also after a restart.
 	account string
+	// since is when a worker first found the metadata not extracted yet.
+	since time.Time
+	// extracted is set when there is nothing to wait for any more.
+	extracted bool
 }
 
 func (u descriptionUpdate) record() pendingDescription {
@@ -128,6 +134,7 @@ func New(cfg *config.Config) (*App, error) {
 	if removed := fsutil.RemoveStaleTemp(dataDir, time.Hour); removed > 0 {
 		logger.Info("Removed temporary files left by an interrupted write", "files", removed)
 	}
+	clearStaging(dataDir, logger)
 	pending, movedPending, err := sharedPendingDescriptions(filepath.Join(dataDir, "pending-descriptions.json"))
 	if err != nil {
 		logger.Warn("Pending description updates could not be loaded", "moved_to", movedPending, "error", err)
@@ -160,6 +167,26 @@ func New(cfg *config.Config) (*App, error) {
 		},
 	})
 	return application, nil
+}
+
+var stagingCleared sync.Map // data directories that clearStaging has handled
+
+// clearStaging removes what a killed process left in the staging directories.
+// Each album resets only its own directory, so files of an album that is no
+// longer configured stayed forever. It runs once per process: a manual upload
+// may outlive the app instance that a configuration change replaces.
+func clearStaging(dataDir string, logger *slog.Logger) {
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
+	}
+	if _, done := stagingCleared.LoadOrStore(dataDir, true); done {
+		return
+	}
+	for _, name := range []string{"private-staging", "upload-staging"} {
+		if err := os.RemoveAll(filepath.Join(dataDir, name)); err != nil {
+			logger.Warn("Could not remove files left by an interrupted run", "dir", name, "error", err)
+		}
+	}
 }
 
 // logLevelFor returns the log level the config asks for: debug when the
@@ -298,14 +325,7 @@ func (a *App) Shutdown() {
 	if a.PrivateImport != nil {
 		a.PrivateImport.Shutdown()
 	}
-	if a.State != nil {
-		if err := a.State.Save(); err != nil {
-			a.Logger.Warn("Failed to save dedup state on shutdown", "error", err)
-		}
-	}
-	if err := a.pending.save(); err != nil {
-		a.Logger.Warn("Failed to save queued description updates on shutdown", "error", err)
-	}
+	a.saveProgress(a.Logger)
 }
 
 // StartSyncBack starts the automatic backward upload schedule. The schedule
@@ -415,11 +435,60 @@ func (a *App) descriptionWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case update := <-a.descriptionCh:
+			if a.extractionPending(ctx, &update) {
+				// Behind the other updates; it stays recorded for a restart.
+				select {
+				case a.descriptionCh <- update:
+				default:
+					a.pending.markFailed(update.record())
+				}
+				continue
+			}
 			if a.applyDescriptionUpdate(ctx, update) {
 				a.pending.done(update.record())
 			} else {
 				a.pending.markFailed(update.record())
 			}
+		}
+	}
+}
+
+// How long a worker waits for Immich to extract the metadata of one asset before
+// it goes on with the others, and how long an update is put back before it is
+// written anyway. Variables so tests can shorten them.
+var (
+	extractionWait   = 30 * time.Second
+	extractionGiveUp = time.Hour
+	extractionPoll   = 500 * time.Millisecond
+)
+
+// extractionPending waits for Immich to extract the asset's metadata and reports
+// whether the update has to wait longer. A description written before that is
+// overwritten by the extraction. After a large import Immich needs far longer
+// than one wait, so the update is put back in the queue.
+func (a *App) extractionPending(ctx context.Context, update *descriptionUpdate) bool {
+	if !update.waitForMetadata {
+		return false
+	}
+	if update.since.IsZero() {
+		update.since = time.Now()
+	}
+	client := a.clientForAccount(update.account)
+	deadline := time.Now().Add(extractionWait)
+	for {
+		asset, err := client.GetAsset(ctx, update.assetID)
+		if err != nil || asset.HasMetadata || time.Since(update.since) >= extractionGiveUp {
+			// An error is handled where the description is written.
+			update.extracted = err == nil
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(extractionPoll):
 		}
 	}
 }
@@ -435,7 +504,7 @@ func isPermissionError(err error) bool {
 // the persisted record is retried on the next start.
 func (a *App) applyDescriptionUpdate(ctx context.Context, update descriptionUpdate) bool {
 	client := a.clientForAccount(update.account)
-	if update.waitForMetadata {
+	if update.waitForMetadata && !update.extracted {
 		deadline := time.Now().Add(30 * time.Second)
 		for {
 			asset, err := client.GetAsset(ctx, update.assetID)
@@ -501,19 +570,44 @@ type importState struct {
 	pending *pendingDescriptions
 }
 
-func (s importState) Save() error {
-	return errors.Join(s.pending.save(), s.SyncState.Save())
+func (s importState) Save() error { return saveInOrder(s.pending, s.SyncState) }
+
+// saveInOrder writes the description queue and then the dedup state. When the
+// queue cannot be written, the dedup state is not either: importing the items
+// again repeats work, but nothing is lost. A queue file that cannot be read
+// does not get better by waiting, so then the state is saved regardless.
+func saveInOrder(pending *pendingDescriptions, dedup *state.SyncState) error {
+	err := pending.save()
+	if err != nil && !errors.Is(err, errQueueUnreadable) {
+		return err
+	}
+	return errors.Join(err, dedup.Save())
 }
 
 // saveProgress persists the queued description updates and the dedup state, in
 // that order (see importState).
 func (a *App) saveProgress(logger *slog.Logger) {
-	if err := a.pending.save(); err != nil {
-		logger.Warn("Could not save queued description updates", "error", err)
+	if err := saveInOrder(a.pending, a.State); err != nil {
+		logger.Warn("Could not save the import progress; it is saved again with the next items", "error", err)
 	}
-	if err := a.State.Save(); err != nil {
-		logger.Warn("Failed to save dedup state", "error", err)
+}
+
+// recoverDescription queues the description of an asset that this tool uploaded
+// but never recorded: the process was killed in between. Later syncs find the
+// asset in Immich and would leave it without a description for good.
+func (a *App) recoverDescription(account, stateKey, assetID string, p googlephotos.Photo, albumTitle, albumURL string, globalAssets *immich.AssetIndex) {
+	if _, recorded := a.State.Get(stateKey); recorded || globalAssets == nil {
+		return
 	}
+	if current, listed := globalAssets.Descriptions[assetID]; !listed || current != "" {
+		return
+	}
+	a.queueDescription(descriptionUpdate{
+		assetID:         assetID,
+		description:     buildDescription(p, albumTitle, albumURL),
+		waitForMetadata: true,
+		account:         account,
+	})
 }
 
 func (a *App) queueUploadDescription(account, assetID, description string, isDup bool) {
@@ -686,6 +780,7 @@ func (a *App) Run(ctx context.Context) error {
 		nextRun[ac.ScheduleKey()] = nowStart
 	}
 	progress.SetScheduleTimes(time.Time{}, nowStart)
+	retries := albumRetries{}
 
 	for {
 		// Check for shutdown between cycles
@@ -783,6 +878,7 @@ func (a *App) Run(ctx context.Context) error {
 					defer func() { <-sem }()
 					result := a.processAlbum(ctx, ac, cycle)
 					result.Account = a.accountLabel(ac)
+					result.Key = ac.ScheduleKey()
 					resultsCh <- result
 				}(ac)
 			}
@@ -792,7 +888,11 @@ func (a *App) Run(ctx context.Context) error {
 			var added, skipped, failed int
 			var failedAlbums []string
 			var results []albumRunResult
+			failedKeys := make(map[string]bool)
 			for result := range resultsCh {
+				if result.Err != nil {
+					failedKeys[result.Key] = true
+				}
 				results = append(results, result)
 				added += result.Added
 				skipped += result.Skipped
@@ -802,7 +902,8 @@ func (a *App) Run(ctx context.Context) error {
 				}
 			}
 			a.logCycleTotals(results)
-			if a.Notifier != nil {
+			// A cycle cut short by a shutdown is not a failure to report.
+			if a.Notifier != nil && ctx.Err() == nil {
 				if len(failedAlbums) > 0 || failed > 0 {
 					description := fmt.Sprintf("%d added, %d skipped, %d failed.", added, skipped, failed)
 					if len(failedAlbums) > 0 {
@@ -812,9 +913,11 @@ func (a *App) Run(ctx context.Context) error {
 						}
 						description += " " + strings.Join(shown, "; ")
 					}
-					a.Notifier.Send(ctx, notify.EventSyncFailed, "error",
+					if a.failuresAreNews(results) && a.Notifier.Send(ctx, notify.EventSyncFailed, "error",
 						"gPhotos2Immich sync failed", description,
-						map[string]any{"added": added, "skipped": skipped, "failed": failed})
+						map[string]any{"added": added, "skipped": skipped, "failed": failed}) {
+						a.recordFailures(results)
+					}
 				} else if added > 0 {
 					a.Notifier.Send(ctx, notify.EventImportComplete, "success",
 						"gPhotos2Immich import complete",
@@ -822,6 +925,7 @@ func (a *App) Run(ctx context.Context) error {
 						map[string]any{"added": added, "albums": len(due)})
 				}
 			}
+			a.clearRecovered(results)
 			progress.FinishCycle(added, skipped, failed)
 			if err := a.pending.save(); err != nil {
 				a.Logger.Warn("Could not save queued description updates", "error", err)
@@ -834,8 +938,9 @@ func (a *App) Run(ctx context.Context) error {
 			for _, ac := range due {
 				delete(nextRun, ac.ScheduleKey())
 			}
+			retries.update(due, failedKeys)
 			for _, ac := range due {
-				next := nowCompleted.Add(albumInterval(ac))
+				next := nowCompleted.Add(retries.delay(ac))
 				// Entries that share a link run together, at the shortest
 				// interval among them.
 				if other, ok := nextRun[ac.ScheduleKey()]; ok && other.Before(next) {
@@ -956,10 +1061,26 @@ func (a *App) resolveAlbumID(ctx context.Context, ac config.GooglePhotosConfig, 
 	if err != nil {
 		return "", fmt.Errorf("could not read the Immich album list, so album %q is not created now to avoid a duplicate: %w", albumTitle, err)
 	}
+	binding := albumBindingKey(ac, scope)
+	remember := func(id string) string {
+		if binding != "" && a.State != nil {
+			a.State.Set(binding, id)
+		}
+		return id
+	}
+	if binding != "" && a.State != nil {
+		if bound, ok := a.State.Get(binding); ok {
+			for _, album := range albums {
+				if album.Id == bound {
+					return bound, nil
+				}
+			}
+		}
+	}
 	wanted := strings.TrimSpace(albumTitle)
 	for _, album := range albums {
 		if strings.EqualFold(strings.TrimSpace(album.AlbumName), wanted) {
-			return album.Id, nil
+			return remember(album.Id), nil
 		}
 	}
 	logger.Info("Creating Immich album", "title", albumTitle)
@@ -968,7 +1089,44 @@ func (a *App) resolveAlbumID(ctx context.Context, ac config.GooglePhotosConfig, 
 		return "", fmt.Errorf("create Immich album %q: %w", albumTitle, err)
 	}
 	cycle.rememberAlbum(scope, *newAlbum)
-	return newAlbum.Id, nil
+	return remember(newAlbum.Id), nil
+}
+
+// albumBindingKey is the dedup-state key that holds the Immich album of a config
+// entry. After the first sync the album is found by ID: matching by name alone
+// made a second album, with every photo in it, as soon as the album was renamed
+// in Google or in Immich. The configured name is part of the key, so changing it
+// there still selects another album.
+func albumBindingKey(ac config.GooglePhotosConfig, scope accountScope) string {
+	key := ac.ScheduleKey()
+	if key == "" {
+		return ""
+	}
+	name := strings.ToLower(strings.TrimSpace(ac.AlbumName))
+	return scope.namespace + "album:" + redact.Ref(key+"\x00"+name)
+}
+
+// checkImportOwner refuses an album whose immichAccountId names no known
+// account, for example after the account was deleted. The main connection would
+// import it into another person's library.
+func (a *App) checkImportOwner(ac config.GooglePhotosConfig) error {
+	wanted := strings.TrimSpace(ac.ImmichAccountID)
+	cfg := a.Config()
+	if wanted == "" || cfg == nil {
+		return nil
+	}
+	a.cfgMu.RLock()
+	main := a.ImmichUserID
+	a.cfgMu.RUnlock()
+	if strings.EqualFold(wanted, main) {
+		return nil
+	}
+	for _, acc := range cfg.Accounts {
+		if strings.EqualFold(strings.TrimSpace(acc.ID), wanted) || strings.EqualFold(strings.TrimSpace(acc.ImmichUserID), wanted) {
+			return nil
+		}
+	}
+	return errors.New("the Immich account this album is imported for no longer exists; choose another import owner")
 }
 
 // prefetchAlbumAssets fetches existing assets from an Immich album for deduplication.
@@ -992,6 +1150,7 @@ func (a *App) prefetchAlbumAssets(ctx context.Context, albumId string, logger *s
 type albumRunResult struct {
 	Album   string
 	Account string // log label of the Immich account that imported the album
+	Key     string // schedule key
 	Added   int
 	Skipped int
 	Failed  int
@@ -1005,6 +1164,12 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, cy
 	cfg := a.Config()
 	if cfg == nil {
 		cfg = &config.Config{}
+	}
+	if err := a.checkImportOwner(ac); err != nil {
+		label := redact.AlbumLabel(ac.AlbumName, ac.ScheduleKey())
+		a.Logger.Error("Album is not imported", "album", label, "error", err)
+		progress.FailAlbum(label, err)
+		return albumRunResult{Album: label, Err: err}
 	}
 	if ac.IsPrivate() {
 		return a.processPrivateAlbum(ctx, ac, cycle)
@@ -1027,6 +1192,11 @@ func (a *App) processAlbum(ctx context.Context, ac config.GooglePhotosConfig, cy
 	logger.Info("Found photos in album", "count", len(album.Photos), "title", albumTitle)
 	if album.Incomplete != nil {
 		logger.Warn("Only part of the album could be read; the items found are synced and the album is reported as failed", "error", album.Incomplete)
+	}
+
+	if album.Unreadable > 0 {
+		logger.Warn("Some album items could not be read and are not synced", "items", album.Unreadable)
+		progress.AddEvent("warning", "album", "Some items could not be read", map[string]any{"album": albumTitle, "items": album.Unreadable})
 	}
 
 	if len(album.Photos) == 0 {
@@ -1294,6 +1464,7 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 	// is authoritative even when the persistent state is stale.
 	if assetId, exists := findIndexedAsset(albumAssets, baseName, isVideoItem); exists {
 		logger.Debug("Asset already in album (Immich album lookup)", "id", assetId, "filename", baseName)
+		a.recoverDescription(account, stateKey, assetId, p, albumTitle, albumURL, globalAssets)
 		a.State.Set(stateKey, assetId)
 		a.maybeQueueDescription(account, assetId, p, albumTitle, albumURL, globalAssets)
 		return "", false, 0, 0, nil
@@ -1303,6 +1474,7 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 	// replacements whose filename carries a ".cmp" marker.
 	if assetId, exists := findIndexedAsset(globalAssets, baseName, isVideoItem); exists {
 		logger.Debug("Asset exists in Immich (global search), adding to album", "id", assetId, "filename", baseName)
+		a.recoverDescription(account, stateKey, assetId, p, albumTitle, albumURL, globalAssets)
 		a.State.Set(stateKey, assetId)
 		a.maybeQueueDescription(account, assetId, p, albumTitle, albumURL, globalAssets)
 		return assetId, false, 0, 0, nil

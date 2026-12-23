@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -77,6 +78,8 @@ func NewSyncBack(cfg *config.Config, imported upload.ImportedAssetSource, logger
 		Threads:          cfg.EffectiveThreads(),
 	}
 
+	// Uploads run every 15 minutes: one failure is one message a day.
+	reported := &notify.Repeats{}
 	syncbackService := syncback.New(syncback.Options{
 		Google:         google,
 		Resolver:       scraperResolver{client: gpClient},
@@ -89,16 +92,22 @@ func NewSyncBack(cfg *config.Config, imported upload.ImportedAssetSource, logger
 		ImmichURL:      cfg.ApiURL,
 		Logger:         logger,
 		OnUploadComplete: func(ctx context.Context, albumURL string, summary upload.Summary, err error) {
-			if notifier == nil {
+			if err == nil {
+				reported.Clear(albumURL)
+			}
+			// A run cut short by a shutdown continues after the restart.
+			if notifier == nil || errors.Is(err, context.Canceled) {
 				return
 			}
 			if err != nil {
 				progress.AddEvent("error", "upload", "Google Photos upload failed",
 					map[string]any{"album": albumURL, "error": err.Error()})
-				notifier.Send(ctx, notify.EventSyncFailed, "error",
+				if reported.Due(albumURL, err.Error()) && notifier.Send(ctx, notify.EventSyncFailed, "error",
 					"Google Photos upload failed",
 					fmt.Sprintf("%s: %v", albumURL, err),
-					map[string]any{"album": albumURL})
+					map[string]any{"album": albumURL}) {
+					reported.Sent(albumURL, err.Error())
+				}
 				return
 			}
 			if summary.Uploaded > 0 {

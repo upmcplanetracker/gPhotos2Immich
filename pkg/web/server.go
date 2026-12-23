@@ -491,6 +491,20 @@ func RecoverConfigWrite(path string) (fsutil.RecoverResult, error) {
 	return fsutil.RecoverReplace(path, ConfigJournalPath)
 }
 
+// readConfigFile reads config.json for a writer. An empty file next to a journal
+// is a write that failed halfway, not a new configuration: replacing it would
+// lose every key and account, which are only in the journal by then.
+func readConfigFile(path string) ([]byte, error) {
+	content, err := os.ReadFile(path)
+	if err != nil || len(bytes.TrimSpace(content)) > 0 || ConfigJournalPath == "" {
+		return content, err
+	}
+	if info, statErr := os.Stat(ConfigJournalPath); statErr == nil && info.Size() > 0 {
+		return nil, fmt.Errorf("%s is empty because its last write was interrupted; restart the app to finish that write from %s", path, ConfigJournalPath)
+	}
+	return content, nil
+}
+
 // readConfigDocument reads config.json as both a raw map (to keep fields the
 // typed config does not know) and a typed config. A missing or empty file is an
 // empty document. Any other read or parse error is returned: writers must not
@@ -498,7 +512,7 @@ func RecoverConfigWrite(path string) (fsutil.RecoverResult, error) {
 func readConfigDocument(path string) (map[string]interface{}, config.Config, []byte, error) {
 	var cfg config.Config
 	doc := map[string]interface{}{}
-	content, err := os.ReadFile(path)
+	content, err := readConfigFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return doc, cfg, nil, nil

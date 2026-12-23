@@ -58,6 +58,7 @@ type PendingAlbumAdd struct {
 	// UploadedBy is the Google account that uploaded the media, so the retry
 	// uses that account's browser session.
 	UploadedBy string
+	UploadedAt time.Time
 }
 
 // NewState creates a state backed by path.
@@ -253,6 +254,36 @@ func (s *State) SetAlbumMeta(albumID, googleKey, googleURL string, at time.Time)
 	album.LastSync = at
 }
 
+// Retarget prepares an album whose Google target was changed: what is already
+// uploaded still has to get into the new album. With webAdd the known media keys
+// are enough; otherwise the files are uploaded again, which gotohp answers from
+// the library. It returns the number of affected assets. The target counts as
+// changed only when both its key and its link differ, so one link that is read
+// with two different keys does not move everything on each run.
+func (s *State) Retarget(albumID, googleKey, googleURL string, webAdd bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	album, ok := s.data.Albums[albumID]
+	if !ok || album.GoogleAlbumKey == "" || album.GoogleAlbumKey == googleKey || album.GoogleAlbumURL == googleURL {
+		return 0
+	}
+	moved := 0
+	for _, asset := range album.Assets {
+		if asset == nil || asset.Status != "uploaded" || !asset.AddedToAlbum {
+			continue
+		}
+		asset.AddedToAlbum = false
+		if !webAdd || asset.GoogleMediaKey == "" {
+			asset.Status = "failed"
+			asset.Error = "the linked Google album changed"
+		}
+		moved++
+	}
+	album.GoogleAlbumKey = googleKey
+	album.GoogleAlbumURL = googleURL
+	return moved
+}
+
 // PendingAlbumAdds returns uploaded assets whose album add still has to be
 // retried.
 func (s *State) PendingAlbumAdds(albumID string) []PendingAlbumAdd {
@@ -274,6 +305,7 @@ func (s *State) PendingAlbumAdds(albumID string) []PendingAlbumAdd {
 			AssetID:    assetID,
 			MediaKey:   asset.GoogleMediaKey,
 			UploadedBy: asset.UploadedBy,
+			UploadedAt: asset.UploadedAt,
 		})
 	}
 	return pending

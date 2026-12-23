@@ -81,8 +81,46 @@ type HTTPError struct {
 	Body       string
 }
 
+// maxErrorBody bounds the response text in an error message. A proxy answers
+// with whole HTML pages, and the message goes into the log and notifications.
+const maxErrorBody = 500
+
 func (e *HTTPError) Error() string {
-	return fmt.Sprintf("API error: %s - %s", e.Status, e.Body)
+	body := e.Body
+	if len(body) > maxErrorBody {
+		body = strings.ToValidUTF8(body[:maxErrorBody], "") + " ..."
+	}
+	return fmt.Sprintf("API error: %s - %s", e.Status, body)
+}
+
+// checkRedirect follows a redirect only when it is safe. net/http repeats a PUT
+// or POST that is answered with 301, 302 or 303 as a GET without its body: the
+// GET succeeds and the write counts as done although nothing was written. It
+// also sends the x-api-key header along to any other host. A refused redirect
+// ends as an HTTPError that names the address to use.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	first := via[0]
+	if len(via) >= 10 || req.Method != first.Method || req.URL.Hostname() != first.URL.Hostname() ||
+		(first.URL.Scheme == "https" && req.URL.Scheme != "https") {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
+// redirectError describes a redirect that was not followed. Only the scheme and
+// host of the target are shown; its query could hold a credential.
+func redirectError(res *http.Response) *HTTPError {
+	body := "Immich's address redirects elsewhere; use the final address as API URL"
+	if target, err := res.Location(); err == nil {
+		body = fmt.Sprintf("the request was redirected to %s://%s; use that address as API URL", target.Scheme, target.Host)
+	}
+	return &HTTPError{StatusCode: res.StatusCode, Status: res.Status, Body: body}
+}
+
+// isFinal reports whether an HTTP status will be the same on a retry.
+func isFinal(status int) bool {
+	return status >= 300 && status < 500 &&
+		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
 }
 
 // AssetIndex is an in-memory view of the assets uploaded by this tool. It is
@@ -239,18 +277,20 @@ func NewClient(apiURL, apiKey string, maxConnsPerHost int) *Client {
 		APIURL: apiURL,
 		APIKey: apiKey,
 		client: &http.Client{
-			Transport: transport,
-			Timeout:   120 * time.Second,
+			Transport:     transport,
+			Timeout:       120 * time.Second,
+			CheckRedirect: checkRedirect,
 		},
 		// The API timeout covers sending the body, so a large video on a slow
 		// link could never be uploaded: every attempt was cut off after two
 		// minutes and started over. Uploads end when no data moves instead.
-		uploadClient: &http.Client{Transport: uploadTransport},
+		uploadClient: &http.Client{Transport: uploadTransport, CheckRedirect: checkRedirect},
 		// Original files can be large videos. API calls keep their timeout,
 		// downloads rely on the caller's context instead.
 		downloadClient: &http.Client{
-			Transport: transport,
-			Timeout:   0,
+			Transport:     transport,
+			Timeout:       0,
+			CheckRedirect: checkRedirect,
 		},
 	}
 }
@@ -291,6 +331,9 @@ func (c *Client) doHTTPWith(client *http.Client, ctx context.Context, method, pa
 		return nil, res.StatusCode, err
 	}
 
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		return respBody, res.StatusCode, redirectError(res)
+	}
 	if res.StatusCode >= 400 {
 		return respBody, res.StatusCode, &HTTPError{
 			StatusCode: res.StatusCode,
@@ -333,8 +376,8 @@ func (c *Client) request(ctx context.Context, method, path string, payload []byt
 		lastErr = err
 		lastBody = respBody
 
-		// Don't retry 4xx client errors (except 429 rate limit)
-		if statusCode >= 400 && statusCode < 500 && statusCode != 429 {
+		// Redirects and client errors stay the same (except timeout and rate limit).
+		if isFinal(statusCode) {
 			return respBody, err
 		}
 	}
@@ -503,7 +546,7 @@ func (c *Client) CreateAlbum(ctx context.Context, name string) (*Album, error) {
 	before := time.Now()
 	body, status, err := c.doHTTP(ctx, "POST", "albums", bytes.NewReader(jsonPayload), "")
 	if err != nil {
-		if status >= 400 && status < 500 {
+		if status >= 300 && status < 500 {
 			// The server rejected the request, so nothing was created.
 			return nil, err
 		}
@@ -704,13 +747,10 @@ func (c *Client) uploadWithRetry(ctx context.Context, open func() (io.Reader, er
 }
 
 // IsRejected reports whether Immich refused a request for a reason that a
-// retry cannot change: a 4xx other than a timeout or rate limit.
+// retry cannot change: a redirect, or a 4xx other than a timeout or rate limit.
 func IsRejected(err error) bool {
 	var httpErr *HTTPError
-	return errors.As(err, &httpErr) &&
-		httpErr.StatusCode >= 400 && httpErr.StatusCode < 500 &&
-		httpErr.StatusCode != http.StatusRequestTimeout &&
-		httpErr.StatusCode != http.StatusTooManyRequests
+	return errors.As(err, &httpErr) && isFinal(httpErr.StatusCode)
 }
 
 // doUpload performs a single multipart upload attempt. The caller owns source.

@@ -24,7 +24,17 @@ type NtfyClient struct {
 // NewNtfyClient creates a client with a bounded timeout so a slow ntfy server
 // never stalls a sync.
 func NewNtfyClient() *NtfyClient {
-	return &NtfyClient{HTTP: &http.Client{Timeout: 15 * time.Second}}
+	return &NtfyClient{HTTP: &http.Client{
+		Timeout: 15 * time.Second,
+		// A POST answered with 301, 302 or 303 would be repeated as a GET of the
+		// topic page: it answers 200 and the message is gone.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || req.Method != via[0].Method {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}}
 }
 
 // Send posts one plain-text notification to the configured topic.
@@ -64,6 +74,9 @@ func (c *NtfyClient) Send(ctx context.Context, cfg config.NtfyConfig, title, mes
 	}
 	defer resp.Body.Close()
 
+	if target, err := resp.Location(); err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("ntfy returned %s: redirected to %s://%s, use that URL", resp.Status, target.Scheme, target.Host)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
 		detail := strings.TrimSpace(string(body))

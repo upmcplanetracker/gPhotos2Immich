@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,11 +59,20 @@ func sharedPendingDescriptions(path string) (*pendingDescriptions, string, error
 	}
 	p := &pendingDescriptions{path: path, items: map[string]pendingDescription{}}
 	moved, err := p.load()
+	if err != nil && moved == "" {
+		// Unreadable: this queue refuses to save. It is not cached, so the next
+		// app rebuild tries to read the file again.
+		return p, "", err
+	}
 	pendingRegistry[key] = p
 	return p, moved, err
 }
 
 func pendingKey(account, assetID string) string { return account + "\x00" + assetID }
+
+// errQueueUnreadable means the queue is not saved because the existing file
+// could not be read.
+var errQueueUnreadable = errors.New("not saving pending descriptions")
 
 // load reads the queue. An unparsable file is moved aside (its path is
 // returned) so the next save cannot destroy it.
@@ -74,7 +84,7 @@ func (p *pendingDescriptions) load() (string, error) {
 		}
 		err = fmt.Errorf("read pending descriptions: %w", err)
 		p.mu.Lock()
-		p.saveBlocked = fmt.Errorf("not saving pending descriptions: %w", err)
+		p.saveBlocked = fmt.Errorf("%w: %v", errQueueUnreadable, err)
 		p.mu.Unlock()
 		return "", err
 	}

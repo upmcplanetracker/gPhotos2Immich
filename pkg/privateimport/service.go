@@ -249,6 +249,11 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 			}
 			continue
 		}
+		// Before the album add: when that fails, the next run gets "duplicate" for
+		// this file and a duplicate keeps its description.
+		if s.OnUploaded != nil {
+			s.OnUploaded(assetID, description, duplicate)
+		}
 		if err := s.Immich.AddAssetsToAlbum(ctx, albumID, []string{assetID}); err != nil {
 			logger.Warn("Could not add private import to Immich album", "media_key", item.Key, "error", err)
 			_ = os.Remove(downloadPath)
@@ -257,9 +262,6 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 				progress(summary)
 			}
 			continue
-		}
-		if s.OnUploaded != nil {
-			s.OnUploaded(assetID, description, duplicate)
 		}
 		s.State.Set(stateKey, assetID)
 		_ = os.Remove(downloadPath)
