@@ -554,8 +554,22 @@ func (s *Service) NextCheck(cfg *config.Config) time.Time {
 	return time.Time{}
 }
 
-// SyncAlbum uploads new assets for one configured album.
+// ErrUploadRunning means another upload of the same album is in progress.
+var ErrUploadRunning = errors.New("an upload for this album is already running")
+
+// SyncAlbum uploads new assets for one configured album and reports the result
+// to OnUploadComplete. That includes a run that fails before its first file, for
+// example because the browser session expired: it used to be only logged.
 func (s *Service) SyncAlbum(ctx context.Context, cfg *config.Config, albumIndex int, googleKey string) (upload.Summary, error) {
+	summary, err := s.syncAlbum(ctx, cfg, albumIndex, googleKey)
+	if s.onUploadComplete != nil && cfg != nil && albumIndex >= 0 && albumIndex < len(cfg.GooglePhotos) &&
+		cfg.GooglePhotos[albumIndex].UploadToGoogle && !errors.Is(err, ErrUploadRunning) {
+		s.onUploadComplete(ctx, cfg.GooglePhotos[albumIndex].URL, summary, err)
+	}
+	return summary, err
+}
+
+func (s *Service) syncAlbum(ctx context.Context, cfg *config.Config, albumIndex int, googleKey string) (upload.Summary, error) {
 	if cfg == nil || albumIndex < 0 || albumIndex >= len(cfg.GooglePhotos) {
 		return upload.Summary{}, fmt.Errorf("album not found in configuration")
 	}
@@ -610,7 +624,7 @@ func (s *Service) SyncAlbum(ctx context.Context, cfg *config.Config, albumIndex 
 	runningMu.Lock()
 	if runningAlbums[albumID] {
 		runningMu.Unlock()
-		return upload.Summary{}, fmt.Errorf("an upload for this album is already running")
+		return upload.Summary{}, ErrUploadRunning
 	}
 	runningAlbums[albumID] = true
 	runningMu.Unlock()
@@ -638,9 +652,6 @@ func (s *Service) SyncAlbum(ctx context.Context, cfg *config.Config, albumIndex 
 	if err == nil && summary.Total == 0 {
 		s.logger.Warn("Google Photos upload found no assets in the linked Immich album; check the album mapping",
 			"immich_album_id", albumID, "album", gp.AlbumName)
-	}
-	if s.onUploadComplete != nil {
-		s.onUploadComplete(ctx, gp.URL, summary, err)
 	}
 	return summary, err
 }

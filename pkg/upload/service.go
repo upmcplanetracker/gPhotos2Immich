@@ -199,6 +199,14 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 	}
 	defer os.RemoveAll(albumDir)
 
+	// Saved at once: an interrupted run must not forget that the album changed.
+	if moved := s.State.Retarget(mapping.ImmichAlbumID, mapping.GoogleAlbumKey, mapping.GoogleAlbumURL, useWebAdd); moved > 0 {
+		logger.Info("The linked Google album changed; photos that were already uploaded are added to the new one", "photos", moved)
+		if err := s.State.Save(); err != nil {
+			return summary, err
+		}
+	}
+
 	// If a previous run uploaded files but failed to add them to a shared
 	// album, finish that add before uploading anything new. The media keys are
 	// already known, so no file is downloaded twice.
@@ -609,7 +617,13 @@ func (s *Service) finishPendingAdds(ctx context.Context, mapping AlbumMapping, s
 		for _, item := range items {
 			keys = append(keys, item.MediaKey)
 		}
-		if err := s.addItems(ctx, s.writerForEmail(account), mapping.GoogleAlbumKey, mapping.Shared, keys); err != nil {
+		err := s.addItems(ctx, s.writerForEmail(account), mapping.GoogleAlbumKey, mapping.Shared, keys)
+		if isRefused(err) {
+			items, err = s.addSingly(ctx, mapping, items, err, logger)
+		}
+		if err != nil {
+			// What was added or set aside one by one is kept.
+			_ = s.State.Save()
 			return fmt.Errorf("add previously uploaded items to the shared album: %w", err)
 		}
 		for _, item := range items {
@@ -624,6 +638,66 @@ func (s *Service) finishPendingAdds(ctx context.Context, mapping AlbumMapping, s
 		return err
 	}
 	return nil
+}
+
+// isRefused reports whether Google turned a call down for a reason that a retry
+// cannot change.
+func isRefused(err error) bool {
+	var refused interface{ Refused() bool }
+	return errors.As(err, &refused) && refused.Refused()
+}
+
+// maxRefusedInARow is how many items are tried one by one before the album
+// itself, not an item, is taken to be the reason.
+const maxRefusedInARow = 5
+
+// addSingly adds the items of a refused batch one by one, so an item that is
+// gone from Google Photos does not keep the others, and every later upload, out
+// of the album. It returns the added items. Refused ones are set aside for
+// skippedRetryInterval and then uploaded again; if nothing at all was accepted,
+// that applies only to items refused for that long already, and batchErr is
+// returned for the rest.
+func (s *Service) addSingly(ctx context.Context, mapping AlbumMapping, items []PendingAlbumAdd, batchErr error, logger *slog.Logger) ([]PendingAlbumAdd, error) {
+	var added, refused []PendingAlbumAdd
+	reasons := make(map[string]error)
+	for _, item := range items {
+		if len(added) == 0 && len(refused) >= maxRefusedInARow {
+			break
+		}
+		err := s.addItems(ctx, s.writerForEmail(item.UploadedBy), mapping.GoogleAlbumKey, mapping.Shared, []string{item.MediaKey})
+		switch {
+		case err == nil:
+			s.State.MarkAdded(mapping.ImmichAlbumID, item.AssetID)
+			added = append(added, item)
+		case isRefused(err):
+			refused = append(refused, item)
+			reasons[item.AssetID] = err
+		default:
+			return added, err
+		}
+	}
+	aside := 0
+	for _, item := range refused {
+		if len(added) == 0 && time.Since(item.UploadedAt) < skippedRetryInterval {
+			continue
+		}
+		state, _ := s.State.Get(mapping.ImmichAlbumID, item.AssetID)
+		s.State.Set(mapping.ImmichAlbumID, item.AssetID, AssetState{
+			Filename:    state.Filename,
+			IsLivePhoto: state.IsLivePhoto,
+			UploadedBy:  state.UploadedBy,
+			UploadedAt:  time.Now(),
+			Status:      "skipped",
+			Error:       "Google refused to add it to the album: " + reasons[item.AssetID].Error(),
+		})
+		aside++
+		logger.Warn("Google refused to add an uploaded photo to the album; it is set aside for a day",
+			"asset_id", item.AssetID, "error", reasons[item.AssetID])
+	}
+	if len(added)+aside < len(items) {
+		return added, batchErr
+	}
+	return added, nil
 }
 
 // uploadGroup uploads one account's staged files and adds them to the album.

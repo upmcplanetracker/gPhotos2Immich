@@ -318,7 +318,7 @@ func (s *Server) writePrimaryProfile(apiURL, apiKey string) error {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
 
-	existingContent, err := os.ReadFile(s.configPath)
+	existingContent, err := readConfigFile(s.configPath)
 	if err != nil {
 		return err
 	}
@@ -478,7 +478,7 @@ func (s *Server) handleSetupAccount(w http.ResponseWriter, r *http.Request) {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
 
-	existingContent, err := os.ReadFile(s.configPath)
+	existingContent, err := readConfigFile(s.configPath)
 	if err != nil && !os.IsNotExist(err) {
 		http.Error(w, "Could not read configuration: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -586,7 +586,7 @@ func (s *Server) handleResetAccounts(w http.ResponseWriter, r *http.Request) {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
 
-	existingContent, err := os.ReadFile(s.configPath)
+	existingContent, err := readConfigFile(s.configPath)
 	if err != nil && !os.IsNotExist(err) {
 		http.Error(w, "Could not read configuration: "+err.Error(), http.StatusInternalServerError)
 		return

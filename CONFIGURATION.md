@@ -194,22 +194,24 @@ Everything the app remembers lives in the data directory (`/app/data`). Each fil
 
 | File | Contents |
 | --- | --- |
-| `sync-state.json` | Google item → Immich asset map (see [Dedup modes](#dedup-modes)). Albums imported into another account's library use keys prefixed `acct:<immich user id>/`. |
+| `sync-state.json` | Google item → Immich asset map (see [Dedup modes](#dedup-modes)), and the Immich album of each sync-list entry (`album:` keys). Albums imported into another account's library use keys prefixed `acct:<immich user id>/`. |
 | `upload-state.json` | What was uploaded to Google Photos, per Immich album. |
 | `album-discovery.json` | Albums auto-add has already seen. |
 | `pending-descriptions.json` | Description updates not yet written to Immich. Immich ignores descriptions on upload, so they are written afterwards; this file lets them survive a restart. |
 | `config.json.pending` | Only during an in-place `config.json` rewrite (see above). |
-| `upload-staging/`, `private-staging/`, `import-staging/` | Scratch space for files in transit. Emptied at the start of every run, so files left by a killed run are never uploaded. `import-staging/` holds album videos, so the data volume needs room for the largest video times `workers` × `albumWorkers`. |
+| `upload-staging/`, `private-staging/`, `import-staging/` | Scratch space for files in transit. Emptied at the start of every run and when the app starts, so files left by a killed run are never uploaded. `import-staging/` holds album videos, so the data volume needs room for the largest video times `workers` × `albumWorkers`. |
 
 What happens after an interruption:
 
 - **Import:** the dedup state is saved at every incremental album update (about every 10%), not only at the end of an album, and on shutdown. A restart repeats at most the last stretch, and Immich's checksum dedup catches anything uploaded twice.
+- **Failed albums:** an album that fails as a whole (Google or Immich can't be reached, a page can't be read) runs again after 15 minutes, 1 hour and 4 hours, never later than its interval, and then on its interval until it works again. The same goes for the album discovery scan. Single failed items wait for the next sync.
+- **Descriptions:** written once Immich has extracted a file's metadata, because the extraction would overwrite them. After a large import that can take a while; after an hour the description is written anyway. A photo whose upload was cut off before it was recorded gets its description from the next sync, if it has none.
 - **Failed downloads and uploads:** only finished items are recorded, so the next sync picks up the rest. A transfer ends after 2 minutes without data, however large the file is.
 - **Live and motion photos:** when the video half cannot be fetched because of a network or server error, the photo fails and is retried by the next sync instead of being stored without its video. After 3 syncs in a row the still is imported alone.
 - **Startup:** when the app cannot start (for example because Immich or its reverse proxy answers with an error), it tries again every 5 minutes.
 - **Private albums:** progress is saved every 25 items and when the run is cancelled.
-- **Google Photos upload:** files are uploaded in batches of 100, and each batch is recorded before the next starts. A large album makes progress on every run even when one run hits the one-hour limit. Assets that gotohp skips are tried again after a day.
-- **`config.json`:** on start, an interrupted in-place write is finished only when `config.json` is a truncated copy of `config.json.pending`. Any other content (for example a hand edit) is left alone, and the pending file is kept as `config.json.pending.unapplied` for you to inspect.
+- **Google Photos upload:** files are uploaded in batches of 100, and each batch is recorded before the next starts. A large album makes progress on every run even when one run hits the one-hour limit. Assets that gotohp skips are tried again after a day, and so is a photo that Google refuses to add to the album (for example because it was deleted there); it doesn't hold up the others.
+- **`config.json`:** when an in-place write fails (disk full), the previous content is put back. On start, an interrupted in-place write is finished only when `config.json` is a truncated copy of `config.json.pending`. Any other content (for example a hand edit) is left alone, and the pending file is kept as `config.json.pending.unapplied` for you to inspect.
 - **Damaged state files:** a state file that cannot be parsed is renamed to `<name>.corrupt-<UTC time>` and the app starts with a fresh state; the log names the file. Without the rename the first save would overwrite it. A file that cannot be read at all (permissions) is left untouched and the app does not save that state until it can read it.
 - **Damaged `config.json`:** the Web UI refuses to save over a `config.json` it cannot read or parse (HTTP 409), because the save would drop every field the form does not send. Fix the file by hand first.
 
@@ -234,10 +236,10 @@ If you compress originals with a tool such as [immich-compressor](https://github
 | `googlePhotos[].url` | string | none | Google Photos shared album link. Required unless `googleAlbumKey` is set. |
 | `googlePhotos[].googleAlbumKey` | string | none | Google album key, set by the album picker and auto-add. An entry with a key and no `url` is a **private album**, synced through the import account's browser session. |
 | `googlePhotos[].source` | string | empty | `picker`, `auto`, or empty for a pasted link. Informational. |
-| `googlePhotos[].albumName` | string | auto-detected | Optional override for the Immich album name. If omitted, the Google album title is used. |
+| `googlePhotos[].albumName` | string | auto-detected | Optional override for the Immich album name. If omitted, the Google album title is used. After the first sync the Immich album is remembered by its ID, so renaming it in Google or Immich doesn't create a second one; changing `albumName` here selects (or creates) the album with that name. |
 | `googlePhotos[].syncInterval` | string | `24h` | How often to re-check this album (e.g. `12h`, `60m`, `1h30m`). |
 | `googlePhotos[].immichAlbumId` | string | auto-matched | Existing Immich album id. The Web UI selects an exact title match automatically. Leave empty to create the album on the first import when the Google album has photos. The album is looked up and created in the import owner's own library. If Immich's album list cannot be read, the album is skipped for that cycle instead of risking a duplicate album, and retried on the next. |
-| `googlePhotos[].immichAccountId` | string | default import account | Advanced import owner. Use the account `id` or its Immich user UUID. Empty uses the default import account. |
+| `googlePhotos[].immichAccountId` | string | default import account | Advanced import owner. Use the account `id` or its Immich user UUID. Empty uses the default import account. An id that matches no account (for example a deleted one) fails the album instead of importing it into the default library. |
 | `googlePhotos[].uploadToGoogle` | bool | `false` | Upload new assets from the linked Immich album back to this shared Google Photos album. Not available for private albums (no `url`). |
 | `googlePhotos[].upload.storageMode` | string | inherited | Per-album override for `quota` or `unlimited`. |
 | `googlePhotos[].upload.quality` | string | inherited | Per-album override for `original` or `saver`. |
@@ -370,8 +372,9 @@ Both features read the album list of a Google account through its browser sessio
 - The first scan for an account records the albums that already exist and adds nothing, unless `addExisting` is on. Changing the watched account records a new baseline.
 - An album without a share link is not added. It is picked up once someone creates a link for it.
 - An album is remembered once it is added. Removing it from the sync list does not bring it back. The remembered albums live in `data/album-discovery.json`; delete that file to start over.
-- Additions are logged and shown on the Activity page. An expired browser session is logged as a warning and retried on the next scan.
-- A scan only uses a complete album list. If Google's list cannot be read to the end, the scan fails and is retried on the next interval, so a baseline never misses albums that exist.
+- Additions are logged and shown on the Activity page. A failed scan (for example an expired browser session) is logged as a warning and retried after 15 minutes, 1 hour and 4 hours, then on the interval.
+- A restart continues the scan schedule instead of scanning again.
+- A scan only uses a complete album list. If Google's list cannot be read to the end, the scan fails and is retried, so a baseline never misses albums that exist.
 
 The settings page autosaves the whole album list. Albums added by the picker or the scan while the page is open are kept on the next save. A row with a Google album key is only removed when you delete it in the UI.
 

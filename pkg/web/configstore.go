@@ -24,7 +24,7 @@ func AddAlbumsToConfig(path string, albums []config.GooglePhotosConfig) ([]confi
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
 
-	content, err := os.ReadFile(path)
+	content, err := readConfigFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -37,6 +37,10 @@ func AddAlbumsToConfig(path string, albums []config.GooglePhotosConfig) ([]confi
 		if err := json.Unmarshal(content, &current); err != nil {
 			return nil, fmt.Errorf("read config: %w", err)
 		}
+	}
+
+	if doc == nil { // the file holds "null"
+		doc = map[string]interface{}{}
 	}
 
 	merged := append([]config.GooglePhotosConfig(nil), current.GooglePhotos...)

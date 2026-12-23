@@ -9,6 +9,7 @@ package notify
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -159,12 +160,21 @@ func ntfyEventEnabled(cfg config.NtfyConfig, event Event) bool {
 	}
 }
 
+// maxDescription bounds a notification text in bytes. ntfy turns a message over
+// 4,096 bytes into an attachment, or refuses it.
+const maxDescription = 1500
+
 // Send delivers one notification through every enabled channel. It never
 // returns an error: a notification is best-effort and must not fail the sync.
-func (s *Service) Send(ctx context.Context, event Event, level, title, description string, data map[string]any) {
+// It reports whether at least one channel accepted the notification.
+func (s *Service) Send(ctx context.Context, event Event, level, title, description string, data map[string]any) bool {
 	if !s.Enabled(event) {
-		return
+		return false
 	}
+	if len(description) > maxDescription {
+		description = strings.ToValidUTF8(description[:maxDescription], "") + " ..."
+	}
+	sent := false
 
 	s.mu.RLock()
 	sender, userID, cfg, ntfy := s.sender, s.userID, s.cfg, s.ntfy
@@ -187,6 +197,8 @@ func (s *Service) Send(ctx context.Context, event Event, level, title, descripti
 			Data:        data,
 		}); err != nil {
 			s.logger.Warn("Could not send Immich notification", "event", event, "error", err)
+		} else {
+			sent = true
 		}
 	}
 
@@ -196,6 +208,9 @@ func (s *Service) Send(ctx context.Context, event Event, level, title, descripti
 		}
 		if err := ntfy.Send(ctx, cfg.Ntfy, title, description, cfg.Ntfy.Priority); err != nil {
 			s.logger.Warn("Could not send ntfy notification", "event", event, "error", err)
+		} else {
+			sent = true
 		}
 	}
+	return sent
 }

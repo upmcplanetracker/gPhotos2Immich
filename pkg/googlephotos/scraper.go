@@ -38,6 +38,9 @@ type Album struct {
 	// Photos then holds only the pages read so far; callers import them but
 	// must report the album as not fully synced.
 	Incomplete error
+	// Unreadable is the number of listed items in an unknown format or without
+	// an ID. They are not in Photos.
+	Unreadable int
 }
 
 type Photo struct {
@@ -126,9 +129,7 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 	if len(itemList) > 0 && len(photos) == 0 {
 		return nil, fmt.Errorf("none of the %d album items could be read; Google may have changed the page format", len(itemList))
 	}
-	if skipped := len(itemList) - len(photos); skipped > 0 {
-		client.logger.Warn("Some album items could not be read and are not synced", "items", skipped)
-	}
+	unreadable := max(len(itemList)-len(photos), 0)
 
 	// Extract pagination tokens for fetching remaining album items
 	wiz := extractWizTokens(htmlContent)
@@ -180,7 +181,7 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 			const maxPages = 500
 			for page := 0; page < maxPages && continueToken != ""; page++ {
 				client.logger.Debug("Fetching album page", "page", page+2, "total_items", len(photos))
-				nextPhotos, nextToken, fetchErr := fetchNextPage(ctx, client, mediaKey, authKey, continueToken, sourcePath, wiz, contributors)
+				nextPhotos, skipped, nextToken, fetchErr := fetchNextPage(ctx, client, mediaKey, authKey, continueToken, sourcePath, wiz, contributors)
 				if fetchErr != nil {
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
@@ -194,6 +195,7 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 					incomplete = fmt.Errorf("album page %d did not advance, %d items found so far", page+2, len(photos))
 					break
 				}
+				unreadable += skipped
 				photos = append(photos, nextPhotos...)
 				continueToken = nextToken
 			}
@@ -215,6 +217,7 @@ func ScrapeAlbum(ctx context.Context, client *Client, albumURL string) (*Album, 
 		Photos:     photos,
 		MediaKey:   albumMediaKey,
 		Incomplete: incomplete,
+		Unreadable: unreadable,
 	}, nil
 }
 
@@ -485,7 +488,8 @@ func parsePhotoItems(list []interface{}, contributors map[string]string) []Photo
 			}
 		}
 
-		if photoURL != "" {
+		// Without an ID an item cannot be told apart from others or remembered.
+		if photoURL != "" && id != "" {
 			photos = append(photos, Photo{
 				ID:           id,
 				URL:          photoURL,
@@ -593,13 +597,14 @@ func extractAuthKeyFromURL(rawURL string) string {
 	return u.Query().Get("key")
 }
 
-// fetchNextPage calls Google's internal batchexecute API to get the next page of album items
-func fetchNextPage(ctx context.Context, client *Client, mediaKey, authKey, pageToken, sourcePath string, wiz wizTokens, contributors map[string]string) ([]Photo, string, error) {
+// fetchNextPage calls Google's internal batchexecute API to get the next page of
+// album items. It returns them, the number of unreadable ones and the next token.
+func fetchNextPage(ctx context.Context, client *Client, mediaKey, authKey, pageToken, sourcePath string, wiz wizTokens, contributors map[string]string) ([]Photo, int, string, error) {
 	// Build the inner request payload
 	innerData := []interface{}{mediaKey, pageToken, nil, authKey}
 	innerJSON, err := json.Marshal(innerData)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to marshal inner request: %w", err)
+		return nil, 0, "", fmt.Errorf("failed to marshal inner request: %w", err)
 	}
 
 	// Wrap in batchexecute envelope
@@ -610,7 +615,7 @@ func fetchNextPage(ctx context.Context, client *Client, mediaKey, authKey, pageT
 	}
 	outerJSON, err := json.Marshal(outerData)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to marshal outer request: %w", err)
+		return nil, 0, "", fmt.Errorf("failed to marshal outer request: %w", err)
 	}
 
 	formBody := url.Values{}
@@ -630,24 +635,25 @@ func fetchNextPage(ctx context.Context, client *Client, mediaKey, authKey, pageT
 
 	resp, err := client.Post(ctx, batchURL, "application/x-www-form-urlencoded;charset=UTF-8", formBody.Encode())
 	if err != nil {
-		return nil, "", fmt.Errorf("batchexecute request failed: %w", err)
+		return nil, 0, "", fmt.Errorf("batchexecute request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		return nil, "", fmt.Errorf("batchexecute returned status %d", resp.StatusCode)
+		return nil, 0, "", fmt.Errorf("batchexecute returned status %d", resp.StatusCode)
 	}
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to read batchexecute response: %w", err)
+		return nil, 0, "", fmt.Errorf("failed to read batchexecute response: %w", err)
 	}
 
 	return parseBatchResponse(string(respBody), contributors)
 }
 
-// parseBatchResponse parses Google's batchexecute multi-line RPC response format
-func parseBatchResponse(body string, contributors map[string]string) ([]Photo, string, error) {
+// parseBatchResponse parses Google's batchexecute multi-line RPC response format.
+// It returns the items, the number of unreadable ones and the next page token.
+func parseBatchResponse(body string, contributors map[string]string) ([]Photo, int, string, error) {
 	lines := strings.Split(body, "\n")
 
 	for _, line := range lines {
@@ -690,15 +696,17 @@ func parseBatchResponse(body string, contributors map[string]string) ([]Photo, s
 
 		// Extract items from payload[1]
 		var photos []Photo
+		unreadable := 0
 		if len(payload) > 1 && payload[1] != nil {
 			items, ok := payload[1].([]interface{})
 			if !ok {
-				return nil, "", errors.New("batchexecute response has no item list where one is expected")
+				return nil, 0, "", errors.New("batchexecute response has no item list where one is expected")
 			}
 			photos = parsePhotoItems(items, contributors)
 			if len(items) > 0 && len(photos) == 0 {
-				return nil, "", fmt.Errorf("none of the %d items on the page could be read", len(items))
+				return nil, 0, "", fmt.Errorf("none of the %d items on the page could be read", len(items))
 			}
+			unreadable = len(items) - len(photos)
 		}
 
 		// Extract continuation token from payload[2]
@@ -709,10 +717,10 @@ func parseBatchResponse(body string, contributors map[string]string) ([]Photo, s
 			}
 		}
 
-		return photos, nextToken, nil
+		return photos, unreadable, nextToken, nil
 	}
 
-	return nil, "", fmt.Errorf("no valid response envelope found in batchexecute response")
+	return nil, 0, "", fmt.Errorf("no valid response envelope found in batchexecute response")
 }
 
 // deduplicatePhotos removes duplicate photos based on their ID
@@ -1252,7 +1260,14 @@ func DownloadMotionVideoSidecar(ctx context.Context, client *Client, baseUrl str
 	if !strings.HasPrefix(strings.ToLower(ct), "video/") {
 		// If it's not explicitly marked as video, sniff a small chunk before downloading fully
 		buf := make([]byte, 512)
-		n, _ := io.ReadAtLeast(resp.Body, buf, 12)
+		n, err := io.ReadAtLeast(resp.Body, buf, 12)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return nil, "", fmt.Errorf("failed to read sidecar body: %w", err)
+		}
+		if resp.ContentLength > int64(n) && n < 12 {
+			// Cut off: this says nothing about whether there is a video.
+			return nil, "", fmt.Errorf("sidecar ended after %d of %d bytes", n, resp.ContentLength)
+		}
 		if n > 0 && !isVideoMagicBytes(buf[:n]) {
 			return nil, "", fmt.Errorf("sidecar is not a video payload (type: %s): %w", ct, ErrNoSidecar)
 		}

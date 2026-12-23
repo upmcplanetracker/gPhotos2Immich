@@ -140,7 +140,7 @@ func TestParseBatchResponseKeepsPhotographer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	photos, _, err := parseBatchResponse(string(envelope), parseContributors(albumData([]interface{}{alice}, items)))
+	photos, _, _, err := parseBatchResponse(string(envelope), parseContributors(albumData([]interface{}{alice}, items)))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

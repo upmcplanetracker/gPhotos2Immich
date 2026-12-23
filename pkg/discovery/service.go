@@ -88,23 +88,57 @@ func (s *Service) logger() *slog.Logger {
 	return slog.Default()
 }
 
+// retryDelays are the waits after failed scans; then the normal interval applies
+// until a scan works. One short outage used to cost a whole interval.
+var retryDelays = []time.Duration{15 * time.Minute, time.Hour, 4 * time.Hour}
+
+// wait returns the time from one scan to the next after failures failed scans.
+func wait(interval time.Duration, failures int) time.Duration {
+	if failures > 0 && failures <= len(retryDelays) {
+		return min(retryDelays[failures-1], interval)
+	}
+	return interval
+}
+
+// recordedScan returns when account was last scanned successfully, from the
+// state file, so a restart continues the schedule instead of scanning again. It
+// is zero when that is unknown or lies in the future (the clock was changed).
+func (s *Service) recordedScan(cfg *config.Config, account string) time.Time {
+	data, err := os.ReadFile(filepath.Join(dataDir(cfg), stateFile))
+	if err != nil {
+		return time.Time{}
+	}
+	var st state
+	if json.Unmarshal(data, &st) != nil || st.Account != account || st.LastScan.After(time.Now()) {
+		return time.Time{}
+	}
+	return st.LastScan
+}
+
 // Run scans on the configured interval until ctx is done. It does nothing
 // while discovery is disabled.
 func (s *Service) Run(ctx context.Context) {
 	var lastScan time.Time
 	var lastAccount string
+	failures := 0
 	for {
 		if cfg := s.Config(); cfg != nil && cfg.AlbumDiscovery.Enabled {
 			account := cfg.WebCookiesFileFor(cfg.AlbumDiscovery.AccountID)
-			if account != lastAccount || time.Since(lastScan) >= cfg.AlbumDiscovery.EffectiveInterval() {
+			interval := cfg.AlbumDiscovery.EffectiveInterval()
+			if account != lastAccount {
+				lastScan, lastAccount, failures = s.recordedScan(cfg, account), account, 0
+			}
+			if time.Since(lastScan) >= wait(interval, failures) {
 				if _, err := s.Scan(ctx); err != nil && ctx.Err() == nil {
 					s.logger().Warn("Album discovery scan failed", "error", err)
 					progress.AddEvent("warn", "discovery", "Album discovery scan failed", map[string]any{"error": err.Error()})
+					failures++
+				} else {
+					failures = 0
 				}
 				lastScan = time.Now()
-				lastAccount = account
 			}
-			next := lastScan.Add(cfg.AlbumDiscovery.EffectiveInterval())
+			next := lastScan.Add(wait(interval, failures))
 			s.nextScan.Store(&next)
 		} else {
 			s.nextScan.Store(nil)

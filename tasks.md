@@ -40,3 +40,13 @@
 
 - [ ] Live Google and Immich: `GP2IMMICH_INTEGRATION=1 go test ./pkg/googlephotos -run Integration`, then one sync on pihole1.
 - [ ] S19 relies on the usual batchexecute error format (status at index 5); check with a refused album add.
+
+# Tasks: boundary audit, third pass (see plan.md)
+
+- [x] U1 to U18 with tests, each reproduced on v1.1.1 first
+- [x] Docs: CONFIGURATION.md
+
+### Not verifiable here
+
+- [ ] Live Google and Immich: one sync on pihole1; rename an album in Immich and check that no second one appears.
+- [ ] U4 relies on Google answering a refused add with status 3, 5, 6, 7 or 9.

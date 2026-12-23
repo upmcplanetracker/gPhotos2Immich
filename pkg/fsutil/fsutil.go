@@ -17,8 +17,9 @@ import (
 
 // Hooks for tests. They default to the os functions.
 var (
-	createTemp = os.CreateTemp
-	rename     = os.Rename
+	createTemp   = os.CreateTemp
+	rename       = os.Rename
+	writeInPlace = WriteFileInPlace
 )
 
 // WriteFileAtomic replaces path with data. The data is written to a unique
@@ -111,7 +112,9 @@ func WriteFileInPlace(path string, data []byte, perm os.FileMode) error {
 // point that returns EBUSY), it falls back to rewriting the file in place.
 // Before that non-atomic write it stores the complete new content in journal,
 // so RecoverReplace can finish a write that was cut short. An empty journal
-// path skips the journal. The existing file mode is kept.
+// path skips the journal. When the in-place write fails (disk full), the previous
+// content is put back, so a running program does not go on with a truncated
+// file. The existing file mode is kept.
 func ReplaceFile(path string, data []byte, journal string) error {
 	mode := os.FileMode(0644)
 	if info, err := os.Stat(path); err == nil {
@@ -126,7 +129,14 @@ func ReplaceFile(path string, data []byte, journal string) error {
 			return fmt.Errorf("%v; journal for in-place write: %w", atomicErr, err)
 		}
 	}
-	if err := WriteFileInPlace(path, data, mode); err != nil {
+	previous, readErr := os.ReadFile(path)
+	if err := writeInPlace(path, data, mode); err != nil {
+		if readErr == nil && writeInPlace(path, previous, mode) == nil {
+			if journal != "" {
+				_ = os.Remove(journal)
+			}
+			return fmt.Errorf("%v; write in place: %w; the previous content was kept", atomicErr, err)
+		}
 		// The journal stays: RecoverReplace finishes the write on the next
 		// start if the file was left truncated.
 		return fmt.Errorf("%v; write in place: %w", atomicErr, err)

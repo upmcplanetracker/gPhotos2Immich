@@ -145,3 +145,42 @@ Also: account changes from the Web UI are serialized (two at once could drop one
 ## Rust port
 
 Not worth it. See the PR for the reasoning.
+
+---
+
+# Plan: boundary audit, third pass (Dec 2026)
+
+Same scope. Each row was reproduced with a failing test on v1.1.1 first (`*boundary3_test.go`, `retry_test.go`,
+`schedule_test.go`, `restore_test.go`); undoing the fix makes a test fail again.
+
+| ID | Kind | Where | Failure | Fix |
+|----|------|-------|---------|-----|
+| **Network** | | | | |
+| U16 | Leak/Loss | `immich.Client`, ntfy | A redirect to another host got the `x-api-key` header (net/http only drops `Authorization`). A PUT or POST answered with 301/302/303 was repeated as a GET: descriptions, live-photo links and ntfy messages counted as sent and were lost. | Only redirects that keep method, host and TLS are followed; others are errors naming the address to use. 307/308 still work. |
+| U2 | Loss | Sync loop, discovery | One short outage cost a whole interval (12 or 24 h). | Retry after 15 min, 1 h, 4 h, capped at the interval. |
+| U4 | Loss | `upload.finishPendingAdds` | One photo that Google refuses to add (deleted after its upload) stopped every later run of that album. | Added one by one; the refused one is set aside for a day. |
+| U9 | Silent/Dup | Backward upload, sync loop | A run that failed before its first file (expired browser session) was only logged. Other failures were notified every 15 min, and a container stop during a sync counted as one. | All failures notify, the same one once a day until it works; shutdowns don't. |
+| U11 | Loss | Motion video | Connection cut within the first 12 bytes meant "no video": still imported alone. | Temporary failure, retried. |
+| U12 | Silent | Album scraper | Unreadable items after the first page, and items without an ID, dropped without a trace. | Counted, logged, on the Activity page. |
+| U13 | Loss | Private import | Metadata answer without a record: made-up name and date. | Error, retried. |
+| **Files** | | | | |
+| U10 | Loss | `config.json`, bind mount | An in-place write that fails (disk full) left the file truncated; the next save or album add started from an empty file and dropped keys and accounts. | Old content is put back; an empty file with a pending journal is never replaced. |
+| U17 | Crash | `AddAlbumsToConfig` | `null` in `config.json`: panic in the discovery goroutine. | Treated as empty. |
+| U8 | Loss | Shutdown, `saveProgress` | Dedup state saved before the description queue, or although the queue could not be written. | One function, queue first, state only if that worked. |
+| U14 | Leak | Staging | Files of a killed run stayed forever when that album was removed. | Cleared once at process start. |
+| **State** | | | | |
+| U1 | Dup | `resolveAlbumID` | Album renamed in Google or Immich: second Immich album with every photo in it. | Album remembered by ID (`album:` keys in `sync-state.json`). |
+| U3 | Loss | Upload | Another Google album linked to an Immich album stayed empty, since everything counted as uploaded. | Change of key and link moves the photos to the new album. |
+| U18 | Loss | `immichAccountId` | Album of a deleted account was imported into the main user's library. | Album fails with a message. |
+| **Interrupted runs** | | | | |
+| U5 | Loss | Private import | Upload worked, album add failed: next run gets "duplicate" and never writes the description. | Queued right after the upload. |
+| U6 | Loss | Public import | Killed between upload and save (up to 10% of an album): description never written. | Unrecorded asset without a description gets it. |
+| U7 | Loss | Description worker | Written after 30 s even if the metadata extraction was still queued, which then overwrote it. | Put back in the queue for up to an hour. |
+| U15 | Dup | Discovery | Every restart listed the whole Google library, although the last scan was stored. | Schedule continues. |
+
+Also: error texts hold at most 500 bytes of a reply, notifications 1,500 bytes.
+
+Not changed: the entries under "Known and accepted" above, and
+
+- the schedule runs on the monotonic clock, so time a host spends suspended delays the next sync;
+- without a configured `albumName`, a page whose title can't be read still syncs into "Google Photos Album" the first time.

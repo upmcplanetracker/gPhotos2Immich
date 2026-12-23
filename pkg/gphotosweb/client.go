@@ -584,6 +584,7 @@ func (c *Client) GetMediaInfo(ctx context.Context, mediaKey string) (MediaInfo, 
 	}
 
 	info := MediaInfo{Key: mediaKey}
+	described := false
 	if raw, ok := results["fDcn4b"]; ok {
 		var response []json.RawMessage
 		if err := json.Unmarshal(raw, &response); err == nil && len(response) > 0 {
@@ -591,6 +592,7 @@ func (c *Client) GetMediaInfo(ctx context.Context, mediaKey string) (MediaInfo, 
 			if err := json.Unmarshal(response[0], &record); err != nil || len(record) == 0 {
 				record = response
 			}
+			described = len(record) > 2
 			info.Filename = rawString(record, 2)
 			info.Description = rawString(record, 1)
 			if ms := rawInt64(record, 3); ms != 0 {
@@ -621,6 +623,10 @@ func (c *Client) GetMediaInfo(ctx context.Context, mediaKey string) (MediaInfo, 
 		}
 	}
 
+	if !described {
+		// Imported now, it would keep a made-up name and date for good.
+		return MediaInfo{}, errors.New("Google returned no metadata for this item")
+	}
 	if info.Filename == "" {
 		info.Filename = mediaKey + ".jpg"
 	}
@@ -968,11 +974,32 @@ func rpcStatus(entry []json.RawMessage) int {
 // rpcUnauthenticated is the google.rpc code for a missing or expired sign-in.
 const rpcUnauthenticated = 16
 
+// StatusError is a call that Google answered with an error status.
+type StatusError struct {
+	RPC  string
+	Code int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("Google Photos RPC %s failed with status %d", e.RPC, e.Code)
+}
+
+// Refused reports whether the same call will fail again: invalid argument (3),
+// not found (5), already exists (6), permission denied (7) or failed
+// precondition (9). Every other status may pass.
+func (e *StatusError) Refused() bool {
+	switch e.Code {
+	case 3, 5, 6, 7, 9:
+		return true
+	}
+	return false
+}
+
 func rpcStatusError(id string, code int) error {
 	if code == rpcUnauthenticated {
 		return ErrNoSession
 	}
-	return fmt.Errorf("Google Photos RPC %s failed with status %d", id, code)
+	return &StatusError{RPC: id, Code: code}
 }
 
 // jarFromCookies parses a Netscape cookies.txt and builds a cookie jar. Google
