@@ -54,6 +54,9 @@ WORKDIR /app
 
 COPY --from=builder --chmod=0755 /out/gphotos2immich /usr/local/bin/gphotos2immich
 COPY --from=gotohp --chmod=0755 /gotohp-cli /app/gotohp-cli
+# Both licenses require their text to ship with every copy.
+COPY --chmod=0644 LICENSE /usr/share/licenses/gphotos2immich/LICENSE
+COPY --from=gotohp --chmod=0644 /src/LICENSE /usr/share/licenses/gotohp/LICENSE
 
 # gotohp-cli keeps small local caches relative to HOME.
 ENV HOME=/app/data \
