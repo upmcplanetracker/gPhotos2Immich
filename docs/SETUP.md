@@ -2,9 +2,11 @@
 
 Install, troubleshooting, logging and release notes. Every config option is in [CONFIGURATION.md](../CONFIGURATION.md). [Back to the README](../README.md).
 
-## What this fork changes
+## Changes from original repo
 
-- **Album picker.** Choose albums from your Google account (owned and shared) instead of pasting share links. Albums without a share link sync on a schedule as *private albums* through the account's browser session, and originals are downloaded.
+Compared on **December 24, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `71a31bd` (November 18, 2026, v1.14.5). This fork started from that commit, and the original has no newer ones.
+
+- **Album picker.** Choose albums from your Google account (owned and shared) instead of pasting share links. Albums without a share link sync on a schedule as *private albums* through the account's browser session, and originals are downloaded. The original can import a private album by hand, but not on a schedule.
 - **Auto-add new albums (optional).** Watches a Google account and adds new albums that have a share link to the sync list. The first scan records a baseline, and removed albums stay removed.
 - **Hardening.**
   - Optional Web UI password (`WEBUI_PASSWORD` / `WEBUI_PASSWORD_FILE`) and a bind address (`LISTEN_ADDR`).
@@ -12,10 +14,14 @@ Install, troubleshooting, logging and release notes. Every config option is in [
   - Request timeouts, body limits, cross-site request blocking and security headers.
   - Runs as UID 1000 with no root entrypoint, works with a read-only root filesystem and all capabilities dropped, and has a built-in health check.
 - **Crash safety.** State files are written atomically and flushed; damaged ones are moved aside instead of overwritten; interrupted imports, private imports and Google uploads resume instead of starting over; a `config.json` write cut short by a restart is finished on the next start; album creation never makes duplicates after a timeout or a failed album listing. Details in [Data files and crash safety](../CONFIGURATION.md#data-files-and-crash-safety).
-- **Per-account imports.** An album with an import owner is imported entirely with that account's Immich key (uploads, album, descriptions), into that person's library.
+- **Per-account imports.** An album with an import owner is imported entirely with that account's Immich key (uploads, album, descriptions), into that person's library. The original uploads with the main key.
+- **Immich API by version.** The app reads Immich's version and uses the matching API, ready for Immich 5 (see [Immich versions](../CONFIGURATION.md#immich-versions)). The original updates assets with `PUT` and lists albums with search fields that Immich 5 is to drop.
+- **Retries.** Failed albums are tried again after minutes instead of a whole sync interval, stalled transfers are cut off, and large videos have no fixed time limit.
+- **Logs.** An optional heartbeat line, and the account behind each album.
 - **Preflight checks.** At startup, after config changes and from a dashboard button, the app checks every Immich key (and that it belongs to the right user), key permissions, each Google browser session, every shared album link and ntfy. A failed check skips only the albums that depend on it.
 - **amd64-only image** at `ghcr.io/upmcplanetracker/gphotos2immich`. CI runs format, vet, race tests and govulncheck; Dependabot updates the dependencies.
   There is no arm64 image because the bundled Immich → Google Photos uploader, [gotohp](https://github.com/xob0t/gotohp), only publishes a Linux amd64 binary. An arm64 image would mean building gotohp from source, and I have no arm64 hardware to test it. If you run arm64 and are willing to test, open an issue.
+- **Left out:** the root entrypoint that fixes file ownership. Make `config.json` and `data` writable for UID 1000 yourself.
 
 ## Install
 
