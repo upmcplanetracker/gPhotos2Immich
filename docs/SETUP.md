@@ -20,7 +20,7 @@ Compared on **December 24, 2026** with [warreth/gPhotos2Immich](https://github.c
 - **Logs.** An optional heartbeat line, and the account behind each album.
 - **Preflight checks.** At startup, after config changes and from a dashboard button, the app checks every Immich key (and that it belongs to the right user), key permissions, each Google browser session, every shared album link and ntfy. A failed check skips only the albums that depend on it.
 - **amd64-only image** at `ghcr.io/upmcplanetracker/gphotos2immich`. CI runs format, vet, race tests and govulncheck; Dependabot updates the dependencies.
-  There is no arm64 image because the bundled Immich → Google Photos uploader, [gotohp](https://github.com/xob0t/gotohp), only publishes a Linux amd64 binary. An arm64 image would mean building gotohp from source, and I have no arm64 hardware to test it. If you run arm64 and are willing to test, open an issue.
+  There is no arm64 image because the bundled Immich → Google Photos uploader, [gotohp](https://github.com/xob0t/gotohp), is only published for amd64 on Linux. This image builds it from source, but I have no arm64 hardware to test that. If you run arm64 and are willing to test, open an issue.
 - **Left out:** the root entrypoint that fixes file ownership. Make `config.json` and `data` writable for UID 1000 yourself.
 
 ## Install
