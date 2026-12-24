@@ -83,6 +83,9 @@ systemctl --user restart gphotos2immich
 ### Troubleshooting
 
 - **The service won't start, or exits right away.** Check whether another container with the same name or port is already running: `podman ps -a`. Stop or remove the old one (`podman rm -f gphotos2immich`) and start the service again.
+- **"… is not writable" at startup.** The app runs, but can't remember what it synced. Fix the owner of the data folder on the host and restart:
+  - Quadlet from this repository, or any setup with `keep-id:uid=1000,gid=1000`: the folder must belong to you, `sudo chown -R "$(id -u):$(id -g)" ~/gphotos2immich`
+  - Docker, or rootful Podman: `sudo chown -R 1000:1000 config.json data`
 - **Where the logs are.** `journalctl --user -u gphotos2immich` for the service, or `podman logs -f gphotos2immich` for the container.
 - **"no secret with name or id".** The secret from step 2 is missing. Check with `podman secret ls`.
 - **Run it in the foreground.** Stop the service, then run the same settings by hand to see what goes wrong:

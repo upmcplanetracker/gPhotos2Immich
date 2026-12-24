@@ -54,21 +54,6 @@ func webUIDisabled() (bool, error) {
 	return disabled, nil
 }
 
-// dirWritable reports whether a file can be created in dir.
-func dirWritable(dir string) bool {
-	if err := os.MkdirAll(dir, 0750); err != nil {
-		return false
-	}
-	f, err := os.CreateTemp(dir, ".write-test-*")
-	if err != nil {
-		return false
-	}
-	name := f.Name()
-	f.Close()
-	os.Remove(name)
-	return true
-}
-
 // webPort returns PORT, defaulting to 8080. An unusable value is an error: the
 // UI on another port than the published one looks healthy but is unreachable.
 func webPort() (int, error) {
@@ -248,7 +233,7 @@ func main() {
 
 	// Config writes from the Web UI journal through the data volume when the
 	// config file cannot be replaced atomically (single-file bind mount).
-	if dirWritable(filepath.Dir(configJournalPath)) {
+	if problem := fsutil.DataDirProblem(filepath.Dir(configJournalPath)); problem == "" {
 		web.ConfigJournalPath = configJournalPath
 		switch result, err := web.RecoverConfigWrite(configPath); {
 		case err != nil:
@@ -259,7 +244,7 @@ func main() {
 			log.Printf("Found an unapplied config write from the last shutdown; config.json was not changed. It was kept as %s.unapplied.", configJournalPath)
 		}
 	} else {
-		log.Printf("Warning: %s is not writable, so config writes from the Web UI are not crash-safe when config.json is a single-file mount.", filepath.Dir(configJournalPath))
+		log.Printf("ERROR: %s", problem)
 	}
 
 	reloadCh := make(chan struct{}, 1)
