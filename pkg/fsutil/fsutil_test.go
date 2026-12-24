@@ -2,6 +2,7 @@ package fsutil
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -245,5 +246,35 @@ func TestRemoveStaleTemp(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".state.json.1.tmp")); !os.IsNotExist(err) {
 		t.Fatal("stale file is still there")
+	}
+}
+
+func TestDataDirProblem(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if problem := DataDirProblem(dir); problem != "" {
+		t.Fatalf("a missing directory is created: %s", problem)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatalf("left behind: %v, err = %v", left, err)
+	}
+
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if problem := DataDirProblem(file); !strings.Contains(problem, "not writable") || strings.Contains(problem, "chown") {
+		t.Errorf("chown doesn't fix this: %q", problem)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	want := fmt.Sprintf("chown -R %d:%d", os.Getuid(), os.Getgid())
+	if problem := DataDirProblem(dir); !strings.Contains(problem, dir) || !strings.Contains(problem, want) {
+		t.Errorf("problem = %q", problem)
 	}
 }

@@ -120,6 +120,12 @@ func New(cfg *config.Config) (*App, error) {
 	if dataDir == "" {
 		dataDir = "./data"
 	}
+	// main reports the default directory, also while nothing is configured yet.
+	if filepath.Clean(dataDir) != "data" {
+		if problem := fsutil.DataDirProblem(dataDir); problem != "" {
+			logger.Error(problem)
+		}
+	}
 	// The state is shared with any app instance this one replaces, so two
 	// in-memory copies of the file can never overwrite each other.
 	syncState, moved, err := state.Shared(filepath.Join(dataDir, "sync-state.json"))

@@ -281,3 +281,40 @@ func CopyToFile(path string, src io.Reader, perm os.FileMode) (int64, error) {
 	}
 	return n, nil
 }
+
+// DataDirProblem returns "" when files can be created in the data directory dir,
+// which is created if missing. Otherwise it returns a message that says what
+// goes wrong because of it, and how to fix wrong ownership.
+func DataDirProblem(dir string) string {
+	err := probeWrite(dir)
+	if err == nil {
+		return ""
+	}
+	if abs, absErr := filepath.Abs(dir); absErr == nil {
+		dir = abs
+	}
+	reason := err
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		reason = pathErr.Err // without the name of the probe file
+	}
+	problem := fmt.Sprintf("%s is not writable (%v). The app runs, but it can't remember what it synced: "+
+		"after a restart every album is checked from scratch and waiting descriptions are lost.", dir, reason)
+	if errors.Is(err, os.ErrPermission) {
+		problem += fmt.Sprintf(" Make the folder mounted there writable for UID %d, on the host: chown -R %d:%d <data folder> (rootless Podman with keep-id: to your own user)",
+			os.Getuid(), os.Getuid(), os.Getgid())
+	}
+	return problem
+}
+
+func probeWrite(dir string) error {
+	if err := os.MkdirAll(dir, 0750); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".write-test-*")
+	if err != nil {
+		return err
+	}
+	f.Close()
+	return os.Remove(f.Name())
+}
