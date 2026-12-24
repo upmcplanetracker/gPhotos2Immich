@@ -16,6 +16,7 @@ Image: `ghcr.io/upmcplanetracker/gphotos2immich:latest` (`linux/amd64` only).
    ```bash
    mkdir -p ~/gphotos2immich/data
    [ -f ~/gphotos2immich/config.json ] || echo '{"googlePhotos": []}' > ~/gphotos2immich/config.json
+   chmod 600 ~/gphotos2immich/config.json   # it will hold your Immich API keys
    ```
 
 2. Start it with [docker-compose.yml](docker-compose.yml) or the rootless Podman Quadlet unit [podman/gphotos2immich.container](podman/gphotos2immich.container) (same settings; install steps in [docs/SETUP.md](docs/SETUP.md#podman-quadlet-rootless)).

@@ -300,8 +300,21 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(content)
+	// Decoded rather than sent as it is: the stored keys stay on the server.
+	doc := map[string]any{}
+	if len(bytes.TrimSpace(content)) > 0 {
+		decoder := json.NewDecoder(bytes.NewReader(content))
+		decoder.UseNumber()
+		if err := decoder.Decode(&doc); err != nil {
+			http.Error(w, fmt.Sprintf("%s is not valid JSON: %v", s.configPath, err), http.StatusInternalServerError)
+			return
+		}
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	maskConfigSecrets(doc)
+	writeJSON(w, http.StatusOK, doc)
 }
 
 func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
@@ -339,6 +352,8 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
 	}
+
+	restoreStoredSecrets(&newCfg, existingCfg)
 
 	// The settings form may omit the API key so a saved page never overwrites
 	// the stored secret with an empty value. The account defaults below can
@@ -600,10 +615,25 @@ func (s *Server) handleTestConnection(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ApiURL string `json:"apiURL"`
 		ApiKey string `json:"apiKey"`
+		// AccountID names the account whose stored key to test when apiKey is
+		// the placeholder; without it the default import account's is used.
+		AccountID string `json:"accountId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
 		return
+	}
+	if strings.TrimSpace(req.ApiKey) == storedSecret {
+		cfg, err := config.ReadConfig(s.configPath)
+		if err != nil {
+			http.Error(w, "Could not read configuration: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if strings.TrimSpace(req.AccountID) != "" {
+			req.ApiKey = storedAccountKey(cfg.Accounts, req.AccountID)
+		} else {
+			req.ApiKey = cfg.EffectiveApiKey()
+		}
 	}
 	if req.ApiURL == "" || req.ApiKey == "" {
 		http.Error(w, "apiURL and apiKey are required", http.StatusBadRequest)

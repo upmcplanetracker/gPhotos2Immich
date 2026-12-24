@@ -4,7 +4,7 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 
 ## Changes from original repo
 
-Compared on **December 24, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `71a31bd` (November 18, 2026, v1.14.5). The fork's version is **v1.1.5**; the two number their versions separately. This fork started from that commit in December 2026, and the original has no newer ones.
+Compared on **December 24, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `71a31bd` (November 18, 2026, v1.14.5). The fork's version is **v1.1.6**; the two number their versions separately. This fork started from that commit in December 2026, and the original has no newer ones.
 
 Both are licensed under AGPL-3.0, which requires a fork to keep the same license. The Web UI links to this fork's source code in its footer, because the AGPL requires a modified version to offer it to its users. If you change the code yourself, point that link in `pkg/web/index.html` at your own copy.
 
@@ -14,6 +14,8 @@ Both are licensed under AGPL-3.0, which requires a fork to keep the same license
   - Optional Web UI password (`WEBUI_PASSWORD` / `WEBUI_PASSWORD_FILE`) and a bind address (`LISTEN_ADDR`).
   - Failed logins are logged with the username and IP, and an IP is locked out after 5 wrong logins (`WEBUI_LOGIN_MAX_FAILURES`, `WEBUI_LOGIN_LOCKOUT`, `WEBUI_TRUSTED_PROXIES`).
   - Request timeouts, body limits, cross-site request blocking and security headers.
+  - Stored Immich API keys and the ntfy token are never sent to the browser. The original's `/api/config` returns `config.json` as it is, keys included.
+  - The Immich API key isn't forwarded when the Immich address redirects to another host.
   - Runs as UID 1000 with no root entrypoint, works with a read-only root filesystem and all capabilities dropped, and has a built-in health check.
 - **Crash safety.** State files are written atomically and flushed; damaged ones are moved aside instead of overwritten; interrupted imports, private imports and Google uploads resume instead of starting over; a `config.json` write cut short by a restart is finished on the next start; album creation never makes duplicates after a timeout or a failed album listing. Details in [Data files and crash safety](../CONFIGURATION.md#data-files-and-crash-safety).
 - **Per-account imports.** An album with an import owner is imported entirely with that account's Immich key (uploads, album, descriptions), into that person's library. The original uploads with the main key.
@@ -46,6 +48,7 @@ The unit is named after the file: `gphotos2immich.container` becomes `gphotos2im
 ```bash
 mkdir -p ~/gphotos2immich/data
 [ -f ~/gphotos2immich/config.json ] || echo '{"googlePhotos": []}' > ~/gphotos2immich/config.json
+chmod 600 ~/gphotos2immich/config.json    # it will hold your Immich API keys
 ```
 
 **2. Create the Web UI password as a Podman secret.** You don't write a secret file yourself. `Secret=` in the unit refers to a Podman secret, which Podman mounts at `/run/secrets/webui_password` when the container starts. The prompt below keeps the password out of your shell history:

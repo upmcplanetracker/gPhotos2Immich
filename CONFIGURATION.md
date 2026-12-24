@@ -329,7 +329,7 @@ Changing the default import account restarts the app because the connection key 
 | `accounts[].webCookiesFile` | string | generated | Optional `cookies.txt` for shared albums and private imports. |
 | `accounts[].isDefault` | bool | `false` | Legacy fallback flag. The Web UI now uses `defaultGoogleAccount`; the backend keeps this field in sync. |
 
-A pasted `oauth_token` is stored by `gotohp-cli` in `googleUpload.gotohpConfig`, and a pasted `cookies.txt` is stored with mode 0600. The Web UI never shows those values again. Account Immich API keys live in `config.json`, so keep that file private.
+A pasted `oauth_token` is stored by `gotohp-cli` in `googleUpload.gotohpConfig`, and a pasted `cookies.txt` is stored with mode 0600. The Web UI never shows those values again. Account Immich API keys and the ntfy token live in `config.json`, so keep that file private (`chmod 600`). The server never sends them to the browser either: `/api/config` and `/api/accounts` answer `__stored__` in their place, and sending `__stored__` back keeps the stored value.
 
 ### Reset accounts
 
@@ -412,7 +412,7 @@ When the Web UI is enabled, the embedded server provides the following endpoints
 | `/api/logs` | `GET` | Return the latest raw application logs. |
 | `/api/activity` | `GET` | Return the structured activity snapshot used by the dashboard. |
 | `/api/live` | `GET` | Server-Sent Events stream with activity snapshots and structured events. |
-| `/api/config` | `GET` / `POST` | Retrieve or update the application configuration. |
+| `/api/config` | `GET` / `POST` | Retrieve or update the application configuration. Stored keys and tokens read as `__stored__`; posting that back keeps them. |
 | `/api/immich/users` | `GET` | List Immich users for the account wizard dropdown. |
 | `/api/accounts` | `GET` / `POST` / `DELETE` | Read accounts plus the two defaults; save one account; or delete one by `?id=<id>` or `{"id":"..."}`. |
 | `/api/accounts/reset` | `POST` | Remove all accounts, credentials, notification target, ntfy token, and Immich album IDs while keeping album URLs and intervals. |
