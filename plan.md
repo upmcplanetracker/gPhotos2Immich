@@ -184,3 +184,25 @@ Not changed: the entries under "Known and accepted" above, and
 
 - the schedule runs on the monotonic clock, so time a host spends suspended delays the next sync;
 - without a configured `albumName`, a page whose title can't be read still syncs into "Google Photos Album" the first time.
+
+---
+
+# Plan: Immich API by version (Dec 2026)
+
+Immich 5 is to drop `PUT` for updates and the flat search fields with page numbers. Checked against the OpenAPI specs
+and server source of 2.7.5 to 4.0.0. Everything else this app calls is stable in all of them.
+
+- `pkg/immich/api.go`: version read from `server/version`; before 3.2 old API, from 3.2 new API. State is shared per
+  server, since some callers make a client per request.
+- The answer has the last word: `nextCursor` is there from 3.2 on, also as `null`. An answer in the other form is dropped
+  and the other search is used. A refused method is tried with the other one.
+- Version and API are logged when new, with a note below version 4.
+
+Bugs found on the way:
+
+| ID | Kind | Where | Failure | Fix |
+|----|------|-------|---------|-----|
+| V1 | Loss | `assetGone` | Immich answers `404 Cannot PUT ...` for unknown routes and to everything in maintenance mode. Read as "asset deleted", so queued descriptions were dropped. | Such a 404 keeps the update queued. |
+| V2 | Loss | Live Photo upload, motion video | Same 404 for the video: the still was uploaded alone for good. | Retried as a pair. |
+| V3 | Dup | `SearchAssets` | When the new search failed, the `deviceId` search was used. Immich 5 would ignore its fields: an incomplete index that looks complete, so photos are imported again. | Only used when Immich is older than 3.2. |
+| V4 | Leak | `ListAlbumAssets` | Immich 5 would ignore the flat `albumIds`: the whole library looks like the album and is uploaded to Google. | `filter`, without trashed assets. |

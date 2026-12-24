@@ -43,8 +43,10 @@ type App struct {
 	// immichUserName is the name of the Immich user behind the main key,
 	// used to label log lines when no accounts are configured.
 	immichUserName string
-	syncCh         chan struct{}
-	descriptionCh  chan descriptionUpdate
+	// loggedVersion is the Immich version last written to the log.
+	loggedVersion string
+	syncCh        chan struct{}
+	descriptionCh chan descriptionUpdate
 	// pending persists queued description updates across restarts.
 	pending  *pendingDescriptions
 	configCh chan struct{}
@@ -557,9 +559,11 @@ func (a *App) applyDescriptionUpdate(ctx context.Context, update descriptionUpda
 }
 
 // assetGone reports whether Immich says an asset does not exist. It answers
-// 400 ("Not found or no asset.update access") rather than 404 for that.
+// 400 ("Not found or no asset.update access") rather than 404 for that. A 404
+// for a route it doesn't serve, as in maintenance mode, says nothing about the
+// asset; dropping the update then would lose the description.
 func assetGone(err *immich.HTTPError) bool {
-	return err.StatusCode == http.StatusNotFound || err.StatusCode == http.StatusBadRequest
+	return err.StatusCode == http.StatusBadRequest || (err.StatusCode == http.StatusNotFound && !err.Unserved())
 }
 
 // importState is the dedup state of a private import. Its Save writes the
@@ -716,6 +720,27 @@ func (a *App) waitForImmich(ctx context.Context) (string, string, error) {
 	}
 }
 
+// logImmichVersion reads Immich's version, which selects the API to use, and logs
+// both when they are new. Only the sync loop calls it.
+func (a *App) logImmichVersion(ctx context.Context) {
+	version, err := a.Client.ServerVersion(ctx)
+	if err != nil {
+		if a.loggedVersion == "" && ctx.Err() == nil {
+			a.loggedVersion = "unknown"
+			a.Logger.Warn("Could not read Immich's version; the API is chosen by how Immich answers", "error", err)
+		}
+		return
+	}
+	if a.loggedVersion == version.String() {
+		return
+	}
+	a.loggedVersion = version.String()
+	a.Logger.Info("Immich version", "version", version.String(), "api", version.API().String())
+	if !version.AtLeast(4, 0) {
+		a.Logger.Info("Note: this Immich is older than version 4; consider updating it", "version", version.String())
+	}
+}
+
 // isPermanentImmichError reports whether retrying the request cannot help,
 // for example when the API key is rejected or the API URL does not exist.
 func isPermanentImmichError(err error) bool {
@@ -741,6 +766,7 @@ func (a *App) Run(ctx context.Context) error {
 		return fmt.Errorf("failed to connect to Immich: %w", err)
 	}
 	a.Logger.Info("Connected to Immich", "user_id", id, "name", name)
+	a.logImmichVersion(ctx)
 	a.cfgMu.Lock()
 	a.ImmichUserID = id
 	a.immichUserName = name
@@ -844,6 +870,7 @@ func (a *App) Run(ctx context.Context) error {
 		if len(due) > 0 {
 			a.nextSync.Store(nil)
 			progress.BeginCycle(len(due))
+			a.logImmichVersion(ctx)
 			// Fetch album list and global assets from Immich once per sync cycle
 			albumCache, albumsErr := a.Client.GetAlbums(ctx)
 			if albumsErr != nil {
@@ -1629,7 +1656,7 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 			videoFilename := baseName + motionVideoExt
 			videoId, videoDup, videoErr := client.UploadAssetWithVisibility(ctx,
 				videoData, videoFilename, p.TakenAt, "", "hidden")
-			if videoErr != nil && !immich.IsRejected(videoErr) {
+			if videoErr != nil && (!immich.IsRejected(videoErr) || immich.IsUnserved(videoErr)) {
 				// Nothing was recorded, so the next sync retries the pair.
 				return "", false, bytesDownloaded, 0, fmt.Errorf("error uploading motion video %s: %w", videoFilename, videoErr)
 			}

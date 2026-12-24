@@ -30,7 +30,7 @@ Image: `ghcr.io/upmcplanetracker/gphotos2immich:latest` (`linux/amd64` only).
 ## Documentation
 
 - **[CONFIGURATION.md](CONFIGURATION.md)**: every option, environment variables, data files and crash safety, accounts and import owners, the album picker and auto-add, Google Photos upload, private albums, notifications and HTTP endpoints
-- **[docs/SETUP.md](docs/SETUP.md)**: what this fork changes, Quadlet install, troubleshooting, logging and releasing
+- **[docs/SETUP.md](docs/SETUP.md)**: [changes from original repo](docs/SETUP.md#changes-from-original-repo), Quadlet install, troubleshooting, logging and releasing
 - [home-assistant.yaml](home-assistant.yaml): Home Assistant example
 
 ## License

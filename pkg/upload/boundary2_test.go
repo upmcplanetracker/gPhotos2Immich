@@ -35,6 +35,8 @@ func TestLivePhotoVideoFailure(t *testing.T) {
 	}{
 		"transient": {errors.New("connection reset"), 0},
 		"gone":      {&immich.HTTPError{StatusCode: 400, Status: "400 Bad Request"}, 1},
+		"maintenance": {&immich.HTTPError{StatusCode: 404, Status: "404 Not Found",
+			Body: `{"message":"Cannot GET /api/assets/video1/original"}`}, 0},
 	} {
 		google := &fakeGoogle{handler: uploadEveryFile}
 		source := &fakeImmich{

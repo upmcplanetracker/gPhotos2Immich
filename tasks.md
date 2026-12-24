@@ -50,3 +50,15 @@
 
 - [ ] Live Google and Immich: one sync on pihole1; rename an album in Immich and check that no second one appears.
 - [ ] U4 relies on Google answering a refused add with status 3, 5, 6, 7 or 9.
+
+# Tasks: Immich API by version (see plan.md)
+
+- [x] Version detection, both APIs, fallback by answer; tests for 2.7 to 5.0, also with an unknown or wrong version
+- [x] Log version and API, note below version 4
+- [x] V1 to V4 with tests
+- [x] Docs: CONFIGURATION.md
+
+### Not verifiable here
+
+- [ ] Live Immich 4: one sync on pihole1; check the "Immich version" log line.
+- [ ] Immich 5 isn't released; its behavior is taken from the deprecations in 4.0.

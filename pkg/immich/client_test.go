@@ -52,6 +52,9 @@ func TestAssetIndexSeparatesImagesAndVideos(t *testing.T) {
 func TestSearchAssetsUsesFilterAndCursor(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerVersion(w, r, "4.0.1") {
+			return
+		}
 		requests++
 		var body map[string]interface{}
 		json.NewDecoder(r.Body).Decode(&body)
@@ -84,6 +87,9 @@ func TestSearchAssetsFallsBackToDeviceID(t *testing.T) {
 	filterRequests := 0
 	legacyRequests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerVersion(w, r, "") {
+			return
+		}
 		var body map[string]interface{}
 		json.NewDecoder(r.Body).Decode(&body)
 		w.Header().Set("Content-Type", "application/json")
@@ -118,6 +124,9 @@ func TestSearchAssetsFallsBackToDeviceID(t *testing.T) {
 func TestGetAlbumFallsBackToSearchForV3(t *testing.T) {
 	searchPayloads := []map[string]interface{}{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerVersion(w, r, "3.1.0") {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/albums/album-1"):
@@ -185,6 +194,9 @@ func TestGetAlbumKeepsLegacyAssetsWithoutSearch(t *testing.T) {
 func TestListAlbumAssetsStopsWhenPaginationRepeats(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerVersion(w, r, "3.1.0") {
+			return
+		}
 		requests++
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"assets":{"items":[{"id":"asset-1","originalFileName":"gp_one.jpg","type":"IMAGE"}],"nextPage":"2"}}`))
