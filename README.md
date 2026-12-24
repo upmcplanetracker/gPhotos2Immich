@@ -35,7 +35,7 @@ Image: `ghcr.io/upmcplanetracker/gphotos2immich:latest` (`linux/amd64` only).
 
 ## License
 
-AGPL-3.0, same as upstream. See [LICENSE](LICENSE).
+[AGPL-3.0](LICENSE), for both the original code (© warreth and contributors) and the changes made here since December 2026. The AGPL requires a fork to keep the same license, and anyone who runs a modified copy for other people must offer them its source. The image also contains [gotohp](https://github.com/xob0t/gotohp) (MIT, © xob0t).
 
 ## Hobby project
 

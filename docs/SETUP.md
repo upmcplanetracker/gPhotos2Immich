@@ -4,7 +4,9 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 
 ## Changes from original repo
 
-Compared on **December 24, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `71a31bd` (November 18, 2026, v1.14.5). This fork started from that commit, and the original has no newer ones.
+Compared on **December 24, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `71a31bd` (November 18, 2026, v1.14.5). The fork's version is **v1.1.5**; the two number their versions separately. This fork started from that commit in December 2026, and the original has no newer ones.
+
+Both are licensed under AGPL-3.0, which requires a fork to keep the same license. The Web UI links to this fork's source code in its footer, because the AGPL requires a modified version to offer it to its users. If you change the code yourself, point that link in `pkg/web/index.html` at your own copy.
 
 - **Album picker.** Choose albums from your Google account (owned and shared) instead of pasting share links. Albums without a share link sync on a schedule as *private albums* through the account's browser session, and originals are downloaded. The original can import a private album by hand, but not on a schedule.
 - **Auto-add new albums (optional).** Watches a Google account and adds new albums that have a share link to the sync list. The first scan records a baseline, and removed albums stay removed.
@@ -21,7 +23,7 @@ Compared on **December 24, 2026** with [warreth/gPhotos2Immich](https://github.c
 - **Preflight checks.** At startup, after config changes and from a dashboard button, the app checks every Immich key (and that it belongs to the right user), key permissions, each Google browser session, every shared album link and ntfy. A failed check skips only the albums that depend on it.
 - **amd64-only image** at `ghcr.io/upmcplanetracker/gphotos2immich`. CI runs format, vet, race tests and govulncheck; Dependabot updates the dependencies.
   There is no arm64 image because the bundled Immich → Google Photos uploader, [gotohp](https://github.com/xob0t/gotohp), is only published for amd64 on Linux. This image builds it from source, but I have no arm64 hardware to test that. If you run arm64 and are willing to test, open an issue.
-- **Left out:** the root entrypoint that fixes file ownership. Make `config.json` and `data` writable for UID 1000 yourself.
+- **Left out:** the root entrypoint that fixes file ownership. Make `config.json` and `data` writable for UID 1000 yourself; if `data` isn't, the log says so at startup.
 
 ## Install
 
