@@ -50,6 +50,17 @@ Logs are redacted by default. Immich API keys, per-account API keys, Google emai
 
 Set `LOG_SECRETS=show` to keep full values in the logs while debugging. Any other value (or leaving the variable unset) keeps redaction enabled. Do not leave `LOG_SECRETS=show` enabled on a shared system.
 
+## Immich versions
+
+The app reads Immich's version at startup and before each sync, and picks the API that fits:
+
+| Immich | Searches | Asset updates |
+|--------|----------|---------------|
+| before 3.2 | page numbers | `PUT` |
+| 3.2 and later | `filter` with cursors | `PATCH` |
+
+Immich 4 still accepts the old API; Immich 5 is to drop it. The log names the version and the API in use when they are new, and suggests an update if Immich is older than version 4. If the version can't be read, or Immich is updated while the app runs, Immich's answers decide.
+
 ## API Permissions
 
 Your Immich API key needs these permissions (or use "All" for simplicity):
@@ -253,7 +264,7 @@ Google credentials and browser cookies are managed per account under **Accounts 
 
 - A Google credential is optional. Without it, the account can still import and receive notifications, but cannot upload to Google Photos.
 - Browser cookies are optional. They are only needed for shared albums someone else owns and for private album imports. Albums you own upload without cookies.
-- Immich v3 removed album assets from its album response. The app reads album contents through `POST /search/metadata`, so uploads work on v3.
+- Immich v3 removed album assets from its album response. The app reads album contents through `POST /search/metadata`, so uploads work on v3 and later.
 
 The fastest route to a Google credential is Google Embedded Setup:
 

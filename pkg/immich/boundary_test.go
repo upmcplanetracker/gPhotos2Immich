@@ -129,6 +129,9 @@ func TestUploadRealDuplicateStaysDuplicate(t *testing.T) {
 func TestLegacySearchStopsWhenServerIgnoresPage(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerVersion(w, r, "3.1.0") {
+			return
+		}
 		requests++
 		if requests > 50 {
 			t.Error("search loop does not terminate")
@@ -144,7 +147,7 @@ func TestLegacySearchStopsWhenServerIgnoresPage(t *testing.T) {
 	}))
 	defer server.Close()
 
-	index, err := NewClient(server.URL, "key", 1).searchAssetsLegacy(context.Background(), "dev")
+	index, err := NewClient(server.URL, "key", 1).SearchAssets(context.Background(), "dev")
 	if err != nil {
 		t.Fatal(err)
 	}

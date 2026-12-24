@@ -281,7 +281,7 @@ func TestApplyDescriptionUpdateWaitsForMetadata(t *testing.T) {
 				return
 			}
 			w.Write([]byte(`{"id":"a1","hasMetadata":true,"exifInfo":{"description":""}}`))
-		case http.MethodPut:
+		case http.MethodPatch:
 			var body map[string]string
 			json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
@@ -320,7 +320,7 @@ func TestApplyDescriptionUpdateLeavesUserCaption(t *testing.T) {
 		switch r.Method {
 		case http.MethodGet:
 			w.Write([]byte(`{"id":"a1","hasMetadata":true,"exifInfo":{"description":"My own caption"}}`))
-		case http.MethodPut:
+		case http.MethodPatch:
 			mu.Lock()
 			puts++
 			mu.Unlock()

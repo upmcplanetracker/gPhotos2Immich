@@ -431,7 +431,7 @@ func (s *Service) uploadBatch(ctx context.Context, mapping AlbumMapping, batch [
 				videoPath = path
 			case ctx.Err() != nil:
 				return staged, ctx.Err()
-			case immich.IsRejected(err):
+			case immich.IsRejected(err) && !immich.IsUnserved(err):
 				logger.Warn("Live Photo video is not available in Immich; uploading the still only",
 					"asset_id", asset.Id, "video_id", asset.LivePhotoVideoID, "error", err)
 			default:

@@ -448,6 +448,40 @@ func (c *Client) ListAlbumAssets(ctx context.Context, albumId string) ([]AlbumAs
 	return assets, err
 }
 
+// albumListing collects the assets of an album page by page.
+type albumListing struct {
+	assets []AlbumAsset
+	// truncated is set when the server stopped paginating early, so the list
+	// may be incomplete.
+	truncated bool
+	seen      map[string]bool
+}
+
+// add appends the new assets of one page and returns how many there were.
+func (l *albumListing) add(items []assetSearchItem) int {
+	if l.seen == nil {
+		l.seen = make(map[string]bool)
+	}
+	added := 0
+	for _, item := range items {
+		if item.Id == "" || l.seen[item.Id] {
+			continue
+		}
+		l.seen[item.Id] = true
+		l.assets = append(l.assets, AlbumAsset{
+			Id:               item.Id,
+			OriginalFileName: item.OriginalFileName,
+			Type:             item.Type,
+			LivePhotoVideoID: item.LivePhotoVideoID,
+			FileCreatedAt:    item.FileCreatedAt.Time,
+			Checksum:         item.Checksum,
+			OwnerID:          item.OwnerID,
+		})
+		added++
+	}
+	return added
+}
+
 // listAlbumAssets also reports whether the server stopped paginating early, so
 // the list may be incomplete.
 func (c *Client) listAlbumAssets(ctx context.Context, albumId string) ([]AlbumAsset, bool, error) {
@@ -455,81 +489,33 @@ func (c *Client) listAlbumAssets(ctx context.Context, albumId string) ([]AlbumAs
 	if albumId == "" {
 		return nil, false, nil
 	}
-	seen := make(map[string]bool)
-	var assets []AlbumAsset
-	cursor := ""
-	page := 1
-	for iterations := 0; iterations < 10000; iterations++ {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		payload := map[string]interface{}{
-			"albumIds": []string{albumId},
-			"size":     1000,
-			"withExif": true,
-		}
-		if cursor != "" {
-			payload["cursor"] = cursor
-		} else if page > 1 {
-			payload["page"] = page
-		}
-		jsonPayload, err := json.Marshal(payload)
-		if err != nil {
-			return nil, false, fmt.Errorf("failed to marshal album search payload: %w", err)
-		}
-		body, err := c.request(ctx, "POST", "search/metadata", jsonPayload, "")
-		if err != nil {
-			return nil, false, err
-		}
-		var resp assetSearchResponse
-		if err := json.Unmarshal(body, &resp); err != nil {
-			return nil, false, fmt.Errorf("failed to parse album search response: %w", err)
-		}
-		added := 0
-		for _, item := range resp.Assets.Items {
-			if item.Id == "" || seen[item.Id] {
-				continue
-			}
-			seen[item.Id] = true
-			assets = append(assets, AlbumAsset{
-				Id:               item.Id,
-				OriginalFileName: item.OriginalFileName,
-				Type:             item.Type,
-				LivePhotoVideoID: item.LivePhotoVideoID,
-				FileCreatedAt:    item.FileCreatedAt.Time,
-				Checksum:         item.Checksum,
-				OwnerID:          item.OwnerID,
-			})
-			added++
-		}
-		nextCursor := ""
-		if resp.Assets.NextCursor != nil {
-			nextCursor = strings.TrimSpace(*resp.Assets.NextCursor)
-		}
-		if nextCursor == "" && (resp.Assets.NextPage == nil || resp.Assets.NextPage == "") {
-			return assets, false, nil
-		}
-		// Some v3 releases ignore pagination parameters and return the same
-		// page forever. Stop when a page adds nothing new.
-		if added == 0 {
-			return assets, len(resp.Assets.Items) > 0, nil
-		}
-		if nextCursor != "" {
-			if nextCursor == cursor {
-				return assets, true, nil
-			}
-			cursor = nextCursor
-			continue
-		}
-		next := page + 1
-		if raw := fmt.Sprint(resp.Assets.NextPage); raw != "" && raw != "<nil>" {
-			if n, err := strconv.Atoi(raw); err == nil && n > page {
-				next = n
-			}
-		}
-		page = next
+	listing, err := search(ctx, c,
+		func(ctx context.Context) (albumListing, error) { return c.albumByCursor(ctx, albumId) },
+		func(ctx context.Context) (albumListing, error) { return c.albumByPage(ctx, albumId) })
+	if err != nil {
+		return nil, false, err
 	}
-	return assets, true, nil
+	return listing.assets, listing.truncated, nil
+}
+
+// albumByCursor lists an album with the search of Immich 3.2 and later.
+func (c *Client) albumByCursor(ctx context.Context, albumId string) (albumListing, error) {
+	var listing albumListing
+	var err error
+	listing.truncated, err = c.searchByCursor(ctx, map[string]any{
+		"albumIds": map[string]any{"any": []string{albumId}},
+		// Unlike the older search, this one returns trashed assets too.
+		"trashedAt": map[string]any{"eq": nil},
+	}, listing.add)
+	return listing, err
+}
+
+// albumByPage lists an album with the search of Immich before 3.2.
+func (c *Client) albumByPage(ctx context.Context, albumId string) (albumListing, error) {
+	var listing albumListing
+	var err error
+	listing.truncated, err = c.searchByPage(ctx, map[string]any{"albumIds": []string{albumId}}, listing.add)
+	return listing, err
 }
 
 // CreateAlbum creates an album. Creating is not idempotent, so unlike other
@@ -919,8 +905,7 @@ func (c *Client) LinkLivePhotoToAsset(ctx context.Context, assetId string, liveP
 		return fmt.Errorf("failed to marshal live photo link payload: %w", err)
 	}
 
-	_, err = c.request(ctx, "PUT", fmt.Sprintf("assets/%s", assetId), jsonPayload, "")
-	if err != nil {
+	if err := c.updateAsset(ctx, assetId, jsonPayload); err != nil {
 		return fmt.Errorf("failed to link live photo video to asset %s: %w", assetId, err)
 	}
 
@@ -942,101 +927,153 @@ type assetSearchItem struct {
 }
 
 type assetSearchResponse struct {
-	Assets struct {
-		Items      []assetSearchItem `json:"items"`
-		NextPage   interface{}       `json:"nextPage"`
-		NextCursor *string           `json:"nextCursor"`
+	Assets *struct {
+		Items    []assetSearchItem `json:"items"`
+		NextPage any               `json:"nextPage"`
+		// NextCursor is null on the last page and missing before Immich 3.2.
+		NextCursor searchCursor `json:"nextCursor"`
 	} `json:"assets"`
 }
 
-// SearchAssets fetches the assets uploaded by this tool. Immich v3 removed
-// deviceId from the search API, so it first tries the filename filter
-// ("gp_...") and falls back to the legacy deviceId search for older servers.
-func (c *Client) SearchAssets(ctx context.Context, deviceId string) (*AssetIndex, error) {
-	index, filtered, err := c.searchAssetsFiltered(ctx)
-	if err == nil && filtered {
-		return index, nil
-	}
-
-	legacy, legacyErr := c.searchAssetsLegacy(ctx, deviceId)
-	if legacyErr == nil {
-		return legacy, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("filtered search failed (%v); legacy search failed: %w", err, legacyErr)
-	}
-	return nil, legacyErr
+// searchCursor tells a cursor that is null from one that is missing.
+type searchCursor struct {
+	present bool
+	value   string
 }
 
-// searchAssetsFiltered uses the Immich v3.2+ metadata filter. The bool result
-// reports whether the server honoured the filter; older servers ignore it and
-// return the whole library, in which case the caller must use the legacy path.
-func (c *Client) searchAssetsFiltered(ctx context.Context) (*AssetIndex, bool, error) {
-	index := NewAssetIndex()
+func (c *searchCursor) UnmarshalJSON(data []byte) error {
+	c.present = true
+	var value *string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if value != nil {
+		c.value = strings.TrimSpace(*value)
+	}
+	return nil
+}
+
+const (
+	searchPageSize = 1000
+	maxSearchPages = 10000
+)
+
+// searchPage requests one page of a metadata search.
+func (c *Client) searchPage(ctx context.Context, payload map[string]any) (*assetSearchResponse, error) {
+	payload["size"] = searchPageSize
+	payload["withExif"] = true
+	jsonPayload, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal search payload: %w", err)
+	}
+	body, err := c.request(ctx, "POST", "search/metadata", jsonPayload, "")
+	if err != nil {
+		return nil, err
+	}
+	var resp assetSearchResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("failed to parse search response: %w", err)
+	}
+	// Reading an unknown form as "no assets" would import everything again.
+	if resp.Assets == nil {
+		return nil, errors.New("unexpected search response format (missing 'assets' key)")
+	}
+	return &resp, nil
+}
+
+// searchByCursor passes every page of a search in Immich 3.2 and later to add,
+// which returns how many assets were new. truncated is set when the server
+// stopped paginating early.
+func (c *Client) searchByCursor(ctx context.Context, filter map[string]any, add func([]assetSearchItem) int) (truncated bool, err error) {
 	cursor := ""
-
-	for page := 0; page < 10000; page++ {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-
-		payload := map[string]interface{}{
-			"filter": map[string]interface{}{
-				"originalFileName": map[string]interface{}{"startsWith": "gp_"},
-			},
-			"size":     1000,
-			"withExif": true,
-		}
+	for page := 0; page < maxSearchPages; page++ {
+		payload := map[string]any{"filter": filter}
 		if cursor != "" {
 			payload["cursor"] = cursor
 		}
-		jsonPayload, err := json.Marshal(payload)
+		resp, err := c.searchPage(ctx, payload)
 		if err != nil {
-			return nil, false, fmt.Errorf("failed to marshal search payload: %w", err)
+			return false, err
 		}
-
-		body, err := c.request(ctx, "POST", "search/metadata", jsonPayload, "")
-		if err != nil {
-			return nil, false, err
+		if !resp.Assets.NextCursor.present {
+			return false, errOtherAPI
 		}
-
-		var resp assetSearchResponse
-		if err := json.Unmarshal(body, &resp); err != nil {
-			return nil, false, fmt.Errorf("failed to parse search response: %w", err)
+		added := add(resp.Assets.Items)
+		next := resp.Assets.NextCursor.value
+		if next == "" {
+			return false, nil
 		}
-
-		if page == 0 {
-			for _, asset := range resp.Assets.Items {
-				if asset.OriginalFileName != "" && !strings.HasPrefix(asset.OriginalFileName, "gp_") {
-					// The filter was ignored; this is an older Immich server.
-					return nil, false, nil
-				}
-			}
+		// A repeated cursor or a page with nothing new means the server is
+		// looping; stop instead of fetching the same page 10,000 times.
+		if next == cursor || added == 0 {
+			return true, nil
 		}
-
-		added := addSearchPage(index, resp.Assets.Items)
-
-		if resp.Assets.NextCursor != nil && *resp.Assets.NextCursor != "" {
-			// A repeated cursor or a page with nothing new means the server
-			// is looping; stop instead of fetching the same page 10,000 times.
-			// The index is then incomplete, which callers must know: an asset
-			// that is missing from it was not necessarily deleted.
-			if *resp.Assets.NextCursor == cursor || added == 0 {
-				index.Truncated = true
-				break
-			}
-			cursor = *resp.Assets.NextCursor
-			continue
-		}
-		// A server that returns nextPage instead of nextCursor does not support
-		// cursor pagination; let the legacy path handle it.
-		if resp.Assets.NextPage != nil {
-			return nil, false, nil
-		}
-		break
+		cursor = next
 	}
+	return true, nil
+}
 
-	return index, true, nil
+// searchByPage is searchByCursor for Immich before 3.2.
+func (c *Client) searchByPage(ctx context.Context, conditions map[string]any, add func([]assetSearchItem) int) (truncated bool, err error) {
+	page := 1
+	for requests := 0; requests < maxSearchPages; requests++ {
+		payload := map[string]any{"page": page}
+		for name, value := range conditions {
+			payload[name] = value
+		}
+		resp, err := c.searchPage(ctx, payload)
+		if err != nil {
+			return false, fmt.Errorf("search metadata failed on page %d: %w", page, err)
+		}
+		if resp.Assets.NextCursor.present {
+			return false, errOtherAPI
+		}
+		added := add(resp.Assets.Items)
+		if resp.Assets.NextPage == nil || resp.Assets.NextPage == "" {
+			return false, nil
+		}
+		// Servers that ignore the page parameter return the same page forever.
+		if added == 0 {
+			return len(resp.Assets.Items) > 0, nil
+		}
+		next := page + 1
+		if n, err := strconv.Atoi(fmt.Sprint(resp.Assets.NextPage)); err == nil && n > page {
+			next = n
+		}
+		page = next
+	}
+	return true, nil
+}
+
+// SearchAssets fetches the assets uploaded by this tool: by their file name from
+// Immich 3.2 on, by deviceId before. Versions 3.0 and 3.1 know neither and return
+// the whole library, which holds them too.
+func (c *Client) SearchAssets(ctx context.Context, deviceId string) (*AssetIndex, error) {
+	collect := func(run func(add func([]assetSearchItem) int) (bool, error)) (*AssetIndex, error) {
+		index := NewAssetIndex()
+		truncated, err := run(func(items []assetSearchItem) int { return addSearchPage(index, items) })
+		if err != nil {
+			return nil, err
+		}
+		index.Truncated = truncated
+		return index, nil
+	}
+	return search(ctx, c,
+		func(ctx context.Context) (*AssetIndex, error) {
+			return collect(func(add func([]assetSearchItem) int) (bool, error) {
+				// This finds trashed assets too, on purpose: an asset missing
+				// here is downloaded and uploaded again, and Immich then only
+				// answers that it has it, in the trash.
+				return c.searchByCursor(ctx, map[string]any{
+					"originalFileName": map[string]any{"startsWith": "gp_"},
+				}, add)
+			})
+		},
+		func(ctx context.Context) (*AssetIndex, error) {
+			return collect(func(add func([]assetSearchItem) int) (bool, error) {
+				return c.searchByPage(ctx, map[string]any{"deviceId": deviceId}, add)
+			})
+		})
 }
 
 // addSearchPage adds one search page to index and returns how many assets were
@@ -1052,69 +1089,6 @@ func addSearchPage(index *AssetIndex, items []assetSearchItem) int {
 		added++
 	}
 	return added
-}
-
-// searchAssetsLegacy uses the pre-v3 deviceId filter with page pagination.
-func (c *Client) searchAssetsLegacy(ctx context.Context, deviceId string) (*AssetIndex, error) {
-	index := NewAssetIndex()
-	page := 1
-	const pageSize = 1000
-
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-
-		payload := map[string]interface{}{
-			"deviceId": deviceId,
-			"page":     page,
-			"size":     pageSize,
-			"withExif": true,
-		}
-		jsonPayload, err := json.Marshal(payload)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal search payload: %w", err)
-		}
-
-		body, err := c.request(ctx, "POST", "search/metadata", jsonPayload, "")
-		if err != nil {
-			return nil, fmt.Errorf("search metadata failed on page %d: %w", page, err)
-		}
-
-		var resp assetSearchResponse
-		if err := json.Unmarshal(body, &resp); err != nil {
-			return nil, fmt.Errorf("failed to parse search response: %w", err)
-		}
-
-		if page == 1 && len(resp.Assets.Items) == 0 {
-			var raw map[string]interface{}
-			if json.Unmarshal(body, &raw) == nil {
-				if _, hasAssets := raw["assets"]; !hasAssets && len(raw) > 0 {
-					return nil, fmt.Errorf("unexpected search response format (missing 'assets' key)")
-				}
-			}
-		}
-
-		added := addSearchPage(index, resp.Assets.Items)
-		// Servers that ignore the page parameter return the same full page
-		// forever. Without this guard the loop never ends and the index grows
-		// until the container runs out of memory.
-		if added == 0 {
-			index.Truncated = page > 1 && len(resp.Assets.Items) > 0
-			break
-		}
-
-		nextPageEmpty := resp.Assets.NextPage == nil
-		if np, ok := resp.Assets.NextPage.(string); ok && np == "" {
-			nextPageEmpty = true
-		}
-		if nextPageEmpty || len(resp.Assets.Items) < pageSize {
-			break
-		}
-		page++
-	}
-
-	return index, nil
 }
 
 // Asset is the subset of an Immich asset needed for description updates.
@@ -1239,8 +1213,7 @@ func (c *Client) UpdateAssetDescription(ctx context.Context, assetID, descriptio
 	if err != nil {
 		return fmt.Errorf("failed to marshal description payload: %w", err)
 	}
-	_, err = c.request(ctx, "PUT", fmt.Sprintf("assets/%s", assetID), payload, "")
-	if err != nil {
+	if err := c.updateAsset(ctx, assetID, payload); err != nil {
 		return fmt.Errorf("failed to update description for asset %s: %w", assetID, err)
 	}
 	return nil

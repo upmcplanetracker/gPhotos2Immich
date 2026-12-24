@@ -158,7 +158,7 @@ func TestDescriptionWaitsForASlowExtraction(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		if r.Method == http.MethodPut {
+		if r.Method == http.MethodPatch {
 			if written++; !extracted {
 				early++
 			}

@@ -16,6 +16,9 @@ import (
 func TestRedirectedWriteIsAnError(t *testing.T) {
 	var gets atomic.Int32
 	client := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if answerVersion(w, r, "4.0.1") {
+			return
+		}
 		if r.Method == http.MethodGet {
 			gets.Add(1)
 			io.WriteString(w, `{"id":"a"}`)
@@ -44,11 +47,14 @@ func TestRedirectThatKeepsTheMethodIsFollowed(t *testing.T) {
 			http.Redirect(w, r, "/moved", http.StatusPermanentRedirect)
 			return
 		}
+		if r.Method == http.MethodGet {
+			return // the version is unknown
+		}
 		data, _ := io.ReadAll(r.Body)
 		body = r.Method + string(data)
 		io.WriteString(w, `{}`)
 	})
-	if err := client.UpdateAssetDescription(context.Background(), "a", "text"); err != nil || body != `PUT{"description":"text"}` {
+	if err := client.UpdateAssetDescription(context.Background(), "a", "text"); err != nil || body != `PATCH{"description":"text"}` {
 		t.Fatalf("err = %v, body = %q", err, body)
 	}
 }
