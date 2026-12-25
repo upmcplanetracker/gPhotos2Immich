@@ -2,6 +2,12 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/gPhotos2Immich/releases).
 
+## v1.1.8
+
+No breaking changes.
+
+- New setting `GOOGLE_EXTRA_FORMATS`, e.g. `jxl`: sends file types to Google Photos that it isn't known to take yet. Off by default, see [file types](CONFIGURATION.md#file-types).
+
 ## v1.1.7
 
 No breaking changes.

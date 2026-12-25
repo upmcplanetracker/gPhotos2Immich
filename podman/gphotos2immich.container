@@ -40,6 +40,7 @@ Environment=PORT=8080
 # Environment=WEBUI_LOGIN_LOCKOUT=15m        # first lockout; repeats double, up to 24h
 # Environment=WEBUI_TRUSTED_PROXIES=         # reverse proxy IPs/CIDRs, e.g. 10.89.0.0/16
 # Environment=DISABLE_WEBUI=false            # true/false, 1/0, yes/no; anything else stops startup
+# Environment=GOOGLE_EXTRA_FORMATS=jxl       # also send these types to Google Photos (CONFIGURATION.md, "File types")
 # Environment=LOG_SECRETS=show
 
 # Web UI password from a Podman secret (required). Create it once with:

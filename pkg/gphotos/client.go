@@ -246,6 +246,11 @@ func (c *CLIClient) Upload(ctx context.Context, req UploadRequest) ([]UploadResu
 	if req.PairLivePhotos {
 		args = append(args, "--pair-live-photos")
 	}
+	if len(extraFormats) > 0 {
+		// Otherwise gotohp drops them. The staging folder only holds files
+		// that UploadName let through.
+		args = append(args, "--disable-filter")
+	}
 
 	stdout, stderr, runErr := c.run(ctx, "", args...)
 	summary, parseErr := parseUploadSummary(stdout)
