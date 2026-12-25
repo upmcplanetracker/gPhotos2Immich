@@ -852,8 +852,48 @@ func StripMotionPhotoXMP(data []byte) {
 	}
 }
 
-// extensionFromContentType maps Content-Type to file extension
+// imageExtension returns the extension for a downloaded image. Immich goes by
+// it, so a format it is wrong about is stored as something it isn't. The bytes
+// are looked at when the Content-Type is none of the known ones.
+func imageExtension(contentType string, data []byte) string {
+	if ext := knownExtension(contentType); ext != "" {
+		return ext
+	}
+	switch {
+	case isJPEGXL(data):
+		return ".jxl"
+	case bytes.HasPrefix(data, []byte("II*\x00")), bytes.HasPrefix(data, []byte("MM\x00*")):
+		return ".tif" // also most raw formats, whose maker can't be told from this
+	case bytes.HasPrefix(data, []byte("\x89PNG")):
+		return ".png"
+	case bytes.HasPrefix(data, []byte("GIF8")):
+		return ".gif"
+	case bytes.HasPrefix(data, []byte("BM")):
+		return ".bmp"
+	}
+	return extensionFromContentType(contentType)
+}
+
+// isJPEGXL reports whether data is a JPEG XL file, bare or in a container.
+func isJPEGXL(data []byte) bool {
+	return bytes.HasPrefix(data, []byte("\xff\x0a")) ||
+		bytes.HasPrefix(data, []byte("\x00\x00\x00\x0cJXL \r\n\x87\n"))
+}
+
+// extensionFromContentType maps Content-Type to file extension. An unknown
+// type counts as MP4 for videos, and as JPEG for the rest.
 func extensionFromContentType(contentType string) string {
+	if ext := knownExtension(contentType); ext != "" {
+		return ext
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "video/") {
+		return ".mp4"
+	}
+	return ".jpg"
+}
+
+// knownExtension maps the Content-Types of files Immich takes, or returns "".
+func knownExtension(contentType string) string {
 	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
 	switch ct {
 	case "image/jpeg":
@@ -868,6 +908,14 @@ func extensionFromContentType(contentType string) string {
 		return ".heic"
 	case "image/avif":
 		return ".avif"
+	case "image/jxl":
+		return ".jxl"
+	case "image/tiff":
+		return ".tif"
+	case "image/bmp", "image/x-ms-bmp":
+		return ".bmp"
+	case "image/x-adobe-dng", "image/dng":
+		return ".dng"
 	case "video/mp4":
 		return ".mp4"
 	case "video/webm":
@@ -876,12 +924,8 @@ func extensionFromContentType(contentType string) string {
 		return ".mov"
 	case "video/x-matroska":
 		return ".mkv"
-	default:
-		if strings.HasPrefix(ct, "video/") {
-			return ".mp4"
-		}
-		return ".jpg"
 	}
+	return ""
 }
 
 // isVideoMagicBytes checks if data starts with known video container signatures
@@ -914,6 +958,9 @@ func isImageMagicBytes(data []byte) bool {
 	}
 	// JPEG: FF D8 FF
 	if data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return true
+	}
+	if isJPEGXL(data) {
 		return true
 	}
 	// PNG: 89 50 4E 47 0D 0A 1A 0A
@@ -1178,7 +1225,7 @@ func downloadMedia(ctx context.Context, client *Client, baseUrl string) (mediaDo
 		sidecarData, sidecarExt, err := DownloadMotionVideoSidecar(ctx, client, baseUrl)
 		if err == nil {
 			if isLikelyLivePhotoSidecar(sidecarData) {
-				return mediaDownload{data: data, ext: extensionFromContentType(ct), isLive: true, sidecar: sidecarData, sidecarExt: sidecarExt}, nil
+				return mediaDownload{data: data, ext: imageExtension(ct, data), isLive: true, sidecar: sidecarData, sidecarExt: sidecarExt}, nil
 			}
 			return mediaDownload{data: sidecarData, ext: sidecarExt, isVideo: true}, nil
 		}
@@ -1191,6 +1238,9 @@ func downloadMedia(ctx context.Context, client *Client, baseUrl string) (mediaDo
 	// If =dv retry failed but Content-Type indicated video, trust that classification.
 	isVideoFinal := strings.HasPrefix(strings.ToLower(ct), "video/") || isVideoBytes(data)
 	ext := extensionFromContentType(ct)
+	if !isVideoFinal {
+		ext = imageExtension(ct, data)
+	}
 	return mediaDownload{data: data, ext: ext, isVideo: isVideoFinal, sidecarErr: sidecarErr}, nil
 }
 

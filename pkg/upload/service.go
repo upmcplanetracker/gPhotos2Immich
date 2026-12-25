@@ -224,6 +224,7 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 	var plan []plannedAsset
 	var recheck []plannedAsset
 	routes := make(map[string]AccountRoute)
+	refused := make(map[string]int) // extension -> files
 
 	for _, asset := range album.Assets {
 		if err := ctx.Err(); err != nil {
@@ -264,6 +265,21 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 			summary.Skipped++
 			continue
 		}
+		name, accepted := gphotos.UploadName(uploadName(asset))
+		if !accepted {
+			// Uploading it gives no result, so without this it counted as
+			// failed and was downloaded again on every run.
+			ext := strings.ToLower(filepath.Ext(name))
+			refused[ext]++
+			s.State.Set(mapping.ImmichAlbumID, asset.Id, AssetState{
+				Filename:   name,
+				Status:     "skipped",
+				Error:      fmt.Sprintf("Google Photos does not take %q files", ext),
+				UploadedAt: time.Now(),
+			})
+			summary.Skipped++
+			continue
+		}
 		route, ok, err := s.resolveRoute(ctx, asset, mapping.StrictAccountMatching, logger)
 		if err != nil {
 			logger.Warn("Could not read the owner of an Immich asset; it is retried on the next run", "asset_id", asset.Id, "error", err)
@@ -276,6 +292,11 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 		}
 		routes[route.GoogleEmail] = route
 		plan = append(plan, plannedAsset{asset: asset, route: route})
+	}
+
+	if len(refused) > 0 {
+		logger.Warn("Google Photos does not take some file types; those files stay in Immich only",
+			"album_id", mapping.ImmichAlbumID, "files", refused)
 	}
 
 	var checkable []plannedAsset
@@ -356,6 +377,14 @@ type plannedAsset struct {
 	route AccountRoute
 }
 
+// uploadName is the asset's file name in Immich, or one made from its ID.
+func uploadName(asset immich.AlbumAsset) string {
+	if asset.OriginalFileName == "" {
+		return asset.Id + ".jpg"
+	}
+	return asset.OriginalFileName
+}
+
 // isImportedFilename reports whether an Immich file name is one this tool
 // gives to items imported from Google Photos ("gp_<item id>.<ext>").
 func isImportedFilename(name string) bool {
@@ -387,10 +416,7 @@ func (s *Service) uploadBatch(ctx context.Context, mapping AlbumMapping, batch [
 			return staged, fmt.Errorf("create staging directory: %w", err)
 		}
 
-		stillName := asset.OriginalFileName
-		if stillName == "" {
-			stillName = asset.Id + ".jpg"
-		}
+		stillName, _ := gphotos.UploadName(uploadName(asset))
 		stagedName := asset.Id + "__" + safeFilename(stillName)
 		stillPath := filepath.Join(group.dir, stagedName)
 		fail := func(message string, err error) {

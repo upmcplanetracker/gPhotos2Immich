@@ -8,7 +8,7 @@
 #     /app/config.json need to be writable
 #   - built-in health check through `gphotos2immich healthcheck`
 
-FROM golang:1.26-alpine3.25 AS builder
+FROM golang:1.27-alpine3.25 AS builder
 
 WORKDIR /src
 COPY go.mod go.sum* ./
@@ -23,6 +23,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 # Same flags as upstream's Linux CLI release build.
 FROM golang:1.27-alpine3.25 AS gotohp
 
+# When changing this, compare supportedFormats in its core/upload.go with pkg/gphotos/formats.go.
 ARG GOTOHP_VERSION=v0.11.1
 ARG GOTOHP_COMMIT=1ca29b157a286f0910b05c5f41c93c156b3340f3
 
