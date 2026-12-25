@@ -1,7 +1,10 @@
 package gphotos
 
 import (
+	"fmt"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -24,6 +27,34 @@ var acceptedFormats = map[string]bool{
 // under its usual one.
 var otherNames = map[string]string{".jpe": ".jpg", ".jfif": ".jpg", ".hif": ".heic"}
 
+// extraFormats are extensions the user wants sent as well. Set once at startup.
+var extraFormats map[string]bool
+
+var validExtension = regexp.MustCompile(`^\.[a-z0-9]{1,10}$`)
+
+// SetExtraFormats sets the extensions sent besides acceptedFormats, from a list
+// such as "jxl, psd". It returns the ones that are new, sorted: Google Photos
+// may start taking a format before this program or gotohp knows it.
+func SetExtraFormats(list string) ([]string, error) {
+	extra := make(map[string]bool)
+	for _, ext := range strings.FieldsFunc(strings.ToLower(list), func(r rune) bool { return r == ',' || r == ' ' }) {
+		ext = "." + strings.TrimPrefix(ext, ".")
+		if !validExtension.MatchString(ext) {
+			return nil, fmt.Errorf("%q is not a file extension; expected a list such as \"jxl, psd\"", ext)
+		}
+		if !acceptedFormats[ext] {
+			extra[ext] = true
+		}
+	}
+	extraFormats = extra
+	names := make([]string, 0, len(extra))
+	for ext := range extra {
+		names = append(names, ext)
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
 // UploadName returns the name to send a file under, and whether Google Photos
 // takes its format.
 func UploadName(filename string) (string, bool) {
@@ -31,5 +62,6 @@ func UploadName(filename string) (string, bool) {
 	if usual, ok := otherNames[strings.ToLower(ext)]; ok {
 		return strings.TrimSuffix(filename, ext) + usual, true
 	}
-	return filename, acceptedFormats[strings.ToLower(ext)]
+	ext = strings.ToLower(ext)
+	return filename, acceptedFormats[ext] || extraFormats[ext]
 }

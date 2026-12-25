@@ -295,7 +295,7 @@ func (s *Service) SyncAlbum(ctx context.Context, mapping AlbumMapping) (Summary,
 	}
 
 	if len(refused) > 0 {
-		logger.Warn("Google Photos does not take some file types; those files stay in Immich only",
+		logger.Warn("Google Photos does not take some file types; those files stay in Immich only (GOOGLE_EXTRA_FORMATS sends them anyway)",
 			"album_id", mapping.ImmichAlbumID, "files", refused)
 	}
 

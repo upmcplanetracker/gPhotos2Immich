@@ -19,6 +19,7 @@ The `IMMICH_API_KEY` and `IMMICH_API_URL` environment variables override the cor
 | `WEBUI_PASSWORD_FILE` | none | Reads the password from a file (a Podman or Docker secret). Wins over `WEBUI_PASSWORD`. A trailing newline is ignored. An empty file stops startup, because it would turn the login off. |
 | `WEBUI_ALLOW_NO_PASSWORD` | `false` | `true` starts the Web UI without a password. Anyone who can reach the port can then use the stored Immich keys and Google sessions. |
 | `WEBUI_USER` | `admin` | Basic authentication user name. |
+| `GOOGLE_EXTRA_FORMATS` | | File types to send to Google Photos although it isn't known to take them, e.g. `jxl` or `jxl,psd`. See [file types](#file-types). |
 | `DISABLE_WEBUI` | `false` | `true`/`1`/`yes`/`on` runs without the Web UI. An unrecognized value stops startup with an error instead of leaving the UI on. |
 | `WEBUI_LOGIN_MAX_FAILURES` | `5` | Wrong logins one client IP may make within `WEBUI_LOGIN_LOCKOUT` before it is locked out. `0` turns the lockout off (failed logins are still logged). |
 | `WEBUI_LOGIN_LOCKOUT` | `15m` | Length of the first lockout and the window in which failures are counted. A repeat lockout within a day doubles, up to 24 hours. |
@@ -288,6 +289,12 @@ Browser cookies expire eventually. If **Verify mapping** or an upload reports th
 The upload direction also requires the Google album to be shared with you and **Collaborate** to be enabled. The album key is resolved from the public share URL and shown by **Verify mapping**. When a browser session is connected, verification also labels the album as owned or shared.
 
 Live Photos are uploaded as a linked still + video pair by default. Set `skipLivePhotos` to upload only the still.
+
+#### File types
+
+Files Google Photos isn't known to take (JPEG XL, PSD, SVG, some raw formats) stay in Immich, and the log says how many of which type. As soon as Google adds one, you don't have to wait for an update of this app: set for example `GOOGLE_EXTRA_FORMATS=jxl` and restart. Files left out before follow within a day.
+
+It is off by default because nobody can say what Google does with such a file today: refuse it, or store something it can't show. Try it with an album that holds one of them. A refused file is tried again on every run, so take the type out again if that happens.
 
 Assets that came from Google Photos are never uploaded back. The dedup state is the main record; assets named the way this app names its imports (`gp_<item id>.<ext>`) are also skipped, so a lost state file cannot send imports back to Google.
 

@@ -20,6 +20,7 @@ import (
 	"warreth.dev/gphotos2immich/pkg/config"
 	"warreth.dev/gphotos2immich/pkg/discovery"
 	"warreth.dev/gphotos2immich/pkg/fsutil"
+	"warreth.dev/gphotos2immich/pkg/gphotos"
 	"warreth.dev/gphotos2immich/pkg/heartbeat"
 	"warreth.dev/gphotos2immich/pkg/logfmt"
 	"warreth.dev/gphotos2immich/pkg/preflight"
@@ -245,6 +246,13 @@ func main() {
 	port, err := webPort()
 	if err != nil {
 		fatalf("%v", err)
+	}
+	extra, err := gphotos.SetExtraFormats(os.Getenv("GOOGLE_EXTRA_FORMATS"))
+	if err != nil {
+		fatalf("GOOGLE_EXTRA_FORMATS: %v", err)
+	}
+	if len(extra) > 0 {
+		log.Printf("Also sending these file types to Google Photos: %s (GOOGLE_EXTRA_FORMATS)", strings.Join(extra, " "))
 	}
 	if err := checkTimeZone(); err != nil {
 		log.Printf("Warning: TZ=%q is not a known time zone, so UTC is used: %v", os.Getenv("TZ"), err)

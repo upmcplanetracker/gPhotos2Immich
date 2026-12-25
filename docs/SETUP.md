@@ -4,7 +4,7 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 
 ## Changes from original repo
 
-Compared on **December 25, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `71a31bd` (November 18, 2026, v1.14.5). The fork's version is **v1.1.7**; the two number their versions separately. This fork started from that commit in December 2026, and the original has no newer ones.
+Compared on **December 25, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `71a31bd` (November 18, 2026, v1.14.5). The fork's version is **v1.1.8**; the two number their versions separately. This fork started from that commit in December 2026, and the original has no newer ones.
 
 Both are licensed under AGPL-3.0, which requires a fork to keep the same license. The Web UI links to this fork's source code in its footer, because the AGPL requires a modified version to offer it to its users. If you change the code yourself, point that link in `pkg/web/index.html` at your own copy.
 
@@ -18,7 +18,7 @@ Both are licensed under AGPL-3.0, which requires a fork to keep the same license
   - The Immich API key isn't forwarded when the Immich address redirects to another host.
   - Runs as UID 1000 with no root entrypoint, works with a read-only root filesystem and all capabilities dropped, and has a built-in health check.
 - **Crash safety.** State files are written atomically and flushed; damaged ones are moved aside instead of overwritten; interrupted imports, private imports and Google uploads resume instead of starting over; a `config.json` write cut short by a restart is finished on the next start; album creation never makes duplicates after a timeout or a failed album listing. Details in [Data files and crash safety](../CONFIGURATION.md#data-files-and-crash-safety).
-- **File types.** JPEG XL, TIFF, BMP and DNG photos from Google get the right extension; the original stores every type it doesn't know as `.jpg`. In the other direction, files Google Photos doesn't take (JPEG XL, PSD, SVG, some raw formats) are left out with a log line. The original downloads them again on every run and counts them as failed.
+- **File types.** JPEG XL, TIFF, BMP and DNG photos from Google get the right extension; the original stores every type it doesn't know as `.jpg`. In the other direction, files Google Photos doesn't take (JPEG XL, PSD, SVG, some raw formats) are left out with a log line, and `GOOGLE_EXTRA_FORMATS` can add a type once Google takes it. The original downloads them again on every run and counts them as failed.
 - **Per-account imports.** An album with an import owner is imported entirely with that account's Immich key (uploads, album, descriptions), into that person's library. The original uploads with the main key.
 - **Immich API by version.** The app reads Immich's version and uses the matching API, ready for Immich 5 (see [Immich versions](../CONFIGURATION.md#immich-versions)). The original updates assets with `PUT` and lists albums with search fields that Immich 5 is to drop.
 - **Retries.** Failed albums are tried again after minutes instead of a whole sync interval, stalled transfers are cut off, and large videos have no fixed time limit.
