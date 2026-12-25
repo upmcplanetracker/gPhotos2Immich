@@ -2,6 +2,17 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/gPhotos2Immich/releases).
 
+## v1.1.7
+
+No breaking changes.
+
+**Fixed**
+
+- **Google Photos → Immich:** JPEG XL, TIFF, BMP and DNG photos were stored with the extension `.jpg`. New imports get the right one. Photos already in Immich keep their name and aren't imported again.
+- **Immich → Google Photos:** files of a type Google Photos doesn't take, such as JPEG XL, PSD and SVG, were downloaded from Immich on every run and counted as failed. They are now left out, and the log says how many of which type.
+- `.jfif`, `.jpe` and `.hif` files are now uploaded, as `.jpg` and `.heic`. They were left out before.
+- The Docker base images get Dependabot updates again.
+
 ## v1.1.6
 
 **Breaking**
