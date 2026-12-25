@@ -1,0 +1,21 @@
+# Changelog
+
+Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/gPhotos2Immich/releases).
+
+## v1.1.6
+
+**Breaking**
+
+- **The app no longer starts without a Web UI password.** Before you update, do one of these:
+  - set `WEBUI_PASSWORD_FILE` or `WEBUI_PASSWORD` (user name `admin` unless `WEBUI_USER` is set), see [setup](docs/SETUP.md#podman-quadlet-rootless);
+  - set `DISABLE_WEBUI=true` if you only use `config.json`;
+  - set `WEBUI_ALLOW_NO_PASSWORD=true` to keep running it without a password.
+
+  Once a password is set, anything that calls the app needs it too, such as Home Assistant (see [home-assistant.yaml](home-assistant.yaml)). The container health check doesn't.
+- **The example Compose file and Quadlet expect the password.** Compose reads `WEBUI_PASSWORD` from `.env`, the Quadlet a Podman secret named `gphotos2immich-webui`.
+- **`/api/config` and `/api/accounts` no longer return Immich API keys or the ntfy token.** They read `__stored__`. Sending `__stored__` back keeps the stored value. Only scripts that read keys from there are affected.
+
+**Security**
+
+- Up to v1.1.5, the Web UI sent every stored Immich API key and the ntfy token to the browser in clear text. **If it ever ran without a password where others could reach it, replace those keys.**
+- A new `config.json` is created with mode 0600. Existing files keep their mode; run `chmod 600 config.json`.

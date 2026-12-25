@@ -129,7 +129,7 @@ func baseConfig(h *harness) *config.Config {
 		ApiURL: "http://immich:2283/api",
 		Accounts: []config.AccountMapping{
 			{ID: "eric", Name: "Eric", ImmichUserID: "u-eric", ImmichAPIKey: "key-eric", GoogleEmail: "eric@example.com"},
-			{ID: "missy", Name: "Missy", ImmichUserID: "u-missy", ImmichAPIKey: "key-missy", GoogleEmail: "missy@example.com"},
+			{ID: "maria", Name: "Maria", ImmichUserID: "u-maria", ImmichAPIKey: "key-maria", GoogleEmail: "maria@example.com"},
 		},
 		DefaultImportAccount: "eric",
 		GooglePhotos: []config.GooglePhotosConfig{
@@ -141,11 +141,11 @@ func baseConfig(h *harness) *config.Config {
 func TestRunAllPass(t *testing.T) {
 	h := newHarness(t)
 	h.users["key-eric"] = fakeUser{id: "u-eric", name: "Eric"}
-	h.users["key-missy"] = fakeUser{id: "u-missy", name: "Missy"}
+	h.users["key-maria"] = fakeUser{id: "u-maria", name: "Maria"}
 	cfg := baseConfig(h)
 	cfg.Notifications.Ntfy = config.NtfyConfig{Enabled: true, URL: h.server.URL + "/ntfy-ok"}
 	h.cookies[cfg.WebCookiesFileFor("eric")] = fakeWebState{available: true}
-	h.cookies[cfg.WebCookiesFileFor("missy")] = fakeWebState{available: true}
+	h.cookies[cfg.WebCookiesFileFor("maria")] = fakeWebState{available: true}
 
 	report := h.runner(cfg).Run(context.Background())
 
@@ -178,25 +178,25 @@ func TestRunAllPass(t *testing.T) {
 func TestRunRejectedAccountKeyBlocksOnlyItsAlbums(t *testing.T) {
 	h := newHarness(t)
 	h.users["key-eric"] = fakeUser{id: "u-eric", name: "Eric"}
-	// key-missy is unknown to the fake, so Immich answers 401.
+	// key-maria is unknown to the fake, so Immich answers 401.
 	cfg := baseConfig(h)
-	missyAlbum := config.GooglePhotosConfig{URL: h.server.URL + "/share/ok?x=1", AlbumName: "Missy's", ImmichAccountID: "missy"}
-	cfg.GooglePhotos = append(cfg.GooglePhotos, missyAlbum)
+	mariaAlbum := config.GooglePhotosConfig{URL: h.server.URL + "/share/ok?x=1", AlbumName: "Maria's", ImmichAccountID: "maria"}
+	cfg.GooglePhotos = append(cfg.GooglePhotos, mariaAlbum)
 
 	report := h.runner(cfg).Run(context.Background())
 
-	acc := findCheck(t, report, KindAccount, "Missy")
+	acc := findCheck(t, report, KindAccount, "Maria")
 	if acc.Status != StatusFail || !strings.Contains(acc.Detail, "Invalid API key") {
 		t.Fatalf("account check = %+v", acc)
 	}
-	if _, blocked := report.Blocked(missyAlbum.ScheduleKey()); !blocked {
+	if _, blocked := report.Blocked(mariaAlbum.ScheduleKey()); !blocked {
 		t.Fatal("album imported by the rejected account is not blocked")
 	}
 	if _, blocked := report.Blocked(cfg.GooglePhotos[0].ScheduleKey()); blocked {
 		t.Fatal("album of a working account is blocked")
 	}
 	for _, call := range h.calls {
-		if call == "perms:key-missy" {
+		if call == "perms:key-maria" {
 			t.Fatal("permissions were checked for a rejected key")
 		}
 	}
@@ -208,14 +208,14 @@ func TestRunRejectedAccountKeyBlocksOnlyItsAlbums(t *testing.T) {
 func TestRunAccountKeyForWrongUser(t *testing.T) {
 	h := newHarness(t)
 	h.users["key-eric"] = fakeUser{id: "u-eric", name: "Eric"}
-	h.users["key-missy"] = fakeUser{id: "u-eric", name: "Eric"}
+	h.users["key-maria"] = fakeUser{id: "u-eric", name: "Eric"}
 	cfg := baseConfig(h)
-	album := config.GooglePhotosConfig{URL: h.server.URL + "/share/ok?y=2", AlbumName: "Hers", ImmichAccountID: "u-missy"}
+	album := config.GooglePhotosConfig{URL: h.server.URL + "/share/ok?y=2", AlbumName: "Hers", ImmichAccountID: "u-maria"}
 	cfg.GooglePhotos = append(cfg.GooglePhotos, album)
 
 	report := h.runner(cfg).Run(context.Background())
 
-	acc := findCheck(t, report, KindAccount, "Missy")
+	acc := findCheck(t, report, KindAccount, "Maria")
 	if acc.Status != StatusFail || !strings.Contains(acc.Detail, "belongs to Eric") {
 		t.Fatalf("account check = %+v", acc)
 	}
@@ -228,9 +228,9 @@ func TestRunAccountKeyForWrongUser(t *testing.T) {
 func TestRunPermissions(t *testing.T) {
 	h := newHarness(t)
 	h.users["key-eric"] = fakeUser{id: "u-eric", name: "Eric"}
-	h.users["key-missy"] = fakeUser{id: "u-missy", name: "Missy"}
+	h.users["key-maria"] = fakeUser{id: "u-maria", name: "Maria"}
 	h.perms["key-eric"] = fakePerms{perms: append([]string{"asset.download"}, RequiredPermissions...)}
-	h.perms["key-missy"] = fakePerms{err: immich.ErrAPIKeyInfoUnsupported}
+	h.perms["key-maria"] = fakePerms{err: immich.ErrAPIKeyInfoUnsupported}
 	cfg := baseConfig(h)
 	cfg.Notifications.Immich = true
 	cfg.GoogleUpload.Enabled = true
@@ -241,7 +241,7 @@ func TestRunPermissions(t *testing.T) {
 	if main.Status != StatusWarn || main.Detail != "missing permissions: notification.create" {
 		t.Fatalf("main key permissions = %+v", main)
 	}
-	if c := findCheck(t, report, KindPermissions, "Missy"); c.Status != StatusSkipped {
+	if c := findCheck(t, report, KindPermissions, "Maria"); c.Status != StatusSkipped {
 		t.Fatalf("unsupported server = %+v", c)
 	}
 	if len(report.BlockedKeys()) != 0 {
@@ -267,12 +267,12 @@ func TestRunPermissionsUploadDirectionNeedsDownload(t *testing.T) {
 func TestRunCookies(t *testing.T) {
 	h := newHarness(t)
 	h.users["key-eric"] = fakeUser{id: "u-eric", name: "Eric"}
-	h.users["key-missy"] = fakeUser{id: "u-missy", name: "Missy"}
+	h.users["key-maria"] = fakeUser{id: "u-maria", name: "Maria"}
 	cfg := baseConfig(h)
 	cfg.Accounts = append(cfg.Accounts, config.AccountMapping{ID: "grandpa", Name: "Grandpa", GoogleEmail: "gp@example.com"})
-	private := config.GooglePhotosConfig{GoogleAlbumKey: "AF1QipPRIVATE", AlbumName: "Private one", ImmichAccountID: "missy"}
+	private := config.GooglePhotosConfig{GoogleAlbumKey: "AF1QipPRIVATE", AlbumName: "Private one", ImmichAccountID: "maria"}
 	cfg.GooglePhotos = append(cfg.GooglePhotos, private)
-	// Eric's session expired but no private album uses it; Missy has none
+	// Eric's session expired but no private album uses it; Maria has none
 	// saved and imports a private album; Grandpa never set one up.
 	h.cookies[cfg.WebCookiesFileFor("eric")] = fakeWebState{available: true, err: gphotosweb.ErrNoSession}
 
@@ -281,8 +281,8 @@ func TestRunCookies(t *testing.T) {
 	if c := findCheck(t, report, KindCookies, "Eric"); c.Status != StatusWarn || !strings.Contains(c.Detail, "rejected") {
 		t.Fatalf("eric cookies = %+v", c)
 	}
-	if c := findCheck(t, report, KindCookies, "Missy"); c.Status != StatusFail || !strings.Contains(c.Detail, "1 private album") {
-		t.Fatalf("missy cookies = %+v", c)
+	if c := findCheck(t, report, KindCookies, "Maria"); c.Status != StatusFail || !strings.Contains(c.Detail, "1 private album") {
+		t.Fatalf("maria cookies = %+v", c)
 	}
 	if c := findCheck(t, report, KindCookies, "Grandpa"); c.Status != StatusSkipped {
 		t.Fatalf("grandpa cookies = %+v", c)
@@ -298,7 +298,7 @@ func TestRunCookies(t *testing.T) {
 func TestRunRejectedSessionBlocksPrivateAlbum(t *testing.T) {
 	h := newHarness(t)
 	h.users["key-eric"] = fakeUser{id: "u-eric", name: "Eric"}
-	h.users["key-missy"] = fakeUser{id: "u-missy", name: "Missy"}
+	h.users["key-maria"] = fakeUser{id: "u-maria", name: "Maria"}
 	cfg := baseConfig(h)
 	private := config.GooglePhotosConfig{GoogleAlbumKey: "AF1QipKEY", AlbumName: "Private"}
 	cfg.GooglePhotos = []config.GooglePhotosConfig{private}
@@ -394,7 +394,7 @@ func TestRunNeverLogsKeysOrEmails(t *testing.T) {
 
 	report := h.runner(cfg).Run(context.Background())
 	data, _ := json.Marshal(report)
-	for _, secret := range []string{"key-eric", "key-missy", "eric@example.com", "missy@example.com"} {
+	for _, secret := range []string{"key-eric", "key-maria", "eric@example.com", "maria@example.com"} {
 		if strings.Contains(string(data), secret) || strings.Contains(h.logs.String(), secret) {
 			t.Errorf("%q leaked", secret)
 		}
@@ -427,11 +427,11 @@ func TestTransientErrorsBlockNothing(t *testing.T) {
 	h := newHarness(t)
 	cfg := baseConfig(h)
 	cfg.GooglePhotos = []config.GooglePhotosConfig{
-		{URL: h.server.URL + "/share/ok", ImmichAccountID: "missy"},
+		{URL: h.server.URL + "/share/ok", ImmichAccountID: "maria"},
 		{GoogleAlbumKey: "PRIVATE"},
 	}
 	h.users["key-eric"] = fakeUser{id: "u-eric"}
-	h.users["key-missy"] = fakeUser{err: &immich.HTTPError{StatusCode: 502, Status: "502 Bad Gateway"}}
+	h.users["key-maria"] = fakeUser{err: &immich.HTTPError{StatusCode: 502, Status: "502 Bad Gateway"}}
 	h.cookies[cfg.WebCookiesFileFor("")] = fakeWebState{available: true, err: context.DeadlineExceeded}
 	report := h.runner(cfg).Run(context.Background())
 	if keys := report.BlockedKeys(); len(keys) != 0 {

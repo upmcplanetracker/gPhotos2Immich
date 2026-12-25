@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -34,11 +35,29 @@ const configPath = "config.json"
 // finished on the next start. It lives in the writable data volume.
 var configJournalPath = filepath.Join("data", "config.json.pending")
 
-// webUIDisabled reports whether DISABLE_WEBUI turns the Web UI off. It accepts
-// the usual boolean spellings (true/false, 1/0, yes/no, on/off, any case); an
-// unrecognized value is an error instead of silently leaving the UI on.
-func webUIDisabled() (bool, error) {
-	value := strings.ToLower(strings.TrimSpace(os.Getenv("DISABLE_WEBUI")))
+// webUIDisabled reports whether DISABLE_WEBUI turns the Web UI off.
+func webUIDisabled() (bool, error) { return envBool("DISABLE_WEBUI") }
+
+// checkWebUIPassword refuses a Web UI without a password: it holds Immich API
+// keys and Google sessions, and any program or web page that can reach the
+// port could use them. WEBUI_ALLOW_NO_PASSWORD=true accepts that.
+func checkWebUIPassword(security web.Security) error {
+	allowed, err := envBool("WEBUI_ALLOW_NO_PASSWORD")
+	if err != nil {
+		return err
+	}
+	if security.AuthEnabled() || allowed {
+		return nil
+	}
+	return errors.New("no password is set. Set WEBUI_PASSWORD_FILE or WEBUI_PASSWORD, " +
+		"turn the Web UI off with DISABLE_WEBUI=true, or set WEBUI_ALLOW_NO_PASSWORD=true to run it without one")
+}
+
+// envBool reads an on/off variable; unset means false. It accepts the usual
+// boolean spellings (true/false, 1/0, yes/no, on/off, any case); an
+// unrecognized value is an error instead of silently picking one.
+func envBool(name string) (bool, error) {
+	value := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
 	switch value {
 	case "":
 		return false, nil
@@ -47,11 +66,11 @@ func webUIDisabled() (bool, error) {
 	case "no", "off":
 		return false, nil
 	}
-	disabled, err := strconv.ParseBool(value)
+	on, err := strconv.ParseBool(value)
 	if err != nil {
-		return false, fmt.Errorf("DISABLE_WEBUI must be true or false, got %q", os.Getenv("DISABLE_WEBUI"))
+		return false, fmt.Errorf("%s must be true or false, got %q", name, os.Getenv(name))
 	}
-	return disabled, nil
+	return on, nil
 }
 
 // webPort returns PORT, defaulting to 8080. An unusable value is an error: the
@@ -335,6 +354,9 @@ func main() {
 
 		security, err := web.SecurityFromEnv()
 		if err != nil {
+			fatalf("Web UI security: %v", err)
+		}
+		if err := checkWebUIPassword(security); err != nil {
 			fatalf("Web UI security: %v", err)
 		}
 		addr := web.ListenAddr(os.Getenv("LISTEN_ADDR"), port)

@@ -42,10 +42,12 @@ Environment=PORT=8080
 # Environment=DISABLE_WEBUI=false            # true/false, 1/0, yes/no; anything else stops startup
 # Environment=LOG_SECRETS=show
 
-# Web UI password from a Podman secret (recommended). Create it once with:
+# Web UI password from a Podman secret (required). Create it once with:
 #   read -rsp 'WebUI password: ' pw; echo; printf '%s' "$pw" | podman secret create gphotos2immich-webui -; unset pw
-# Secret=gphotos2immich-webui,type=mount,target=/run/secrets/webui_password
-# Environment=WEBUI_PASSWORD_FILE=/run/secrets/webui_password
+Secret=gphotos2immich-webui,type=mount,target=/run/secrets/webui_password
+Environment=WEBUI_PASSWORD_FILE=/run/secrets/webui_password
+# To run without a password instead (not recommended), remove the two lines above and add:
+# Environment=WEBUI_ALLOW_NO_PASSWORD=true
 
 # config.json is a single-file mount, so the app rewrites it in place and
 # journals the write in data/ (data/config.json.pending) to survive a restart

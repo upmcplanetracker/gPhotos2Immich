@@ -11,7 +11,7 @@ Both are licensed under AGPL-3.0, which requires a fork to keep the same license
 - **Album picker.** Choose albums from your Google account (owned and shared) instead of pasting share links. Albums without a share link sync on a schedule as *private albums* through the account's browser session, and originals are downloaded. The original can import a private album by hand, but not on a schedule.
 - **Auto-add new albums (optional).** Watches a Google account and adds new albums that have a share link to the sync list. The first scan records a baseline, and removed albums stay removed.
 - **Hardening.**
-  - Optional Web UI password (`WEBUI_PASSWORD` / `WEBUI_PASSWORD_FILE`) and a bind address (`LISTEN_ADDR`).
+  - The Web UI needs a password (`WEBUI_PASSWORD_FILE` / `WEBUI_PASSWORD`), unless `WEBUI_ALLOW_NO_PASSWORD=true`. The original's has none. `LISTEN_ADDR` sets the bind address.
   - Failed logins are logged with the username and IP, and an IP is locked out after 5 wrong logins (`WEBUI_LOGIN_MAX_FAILURES`, `WEBUI_LOGIN_LOCKOUT`, `WEBUI_TRUSTED_PROXIES`).
   - Request timeouts, body limits, cross-site request blocking and security headers.
   - Stored Immich API keys and the ntfy token are never sent to the browser. The original's `/api/config` returns `config.json` as it is, keys included.
@@ -39,7 +39,7 @@ curl -fsSL -o ~/.config/containers/systemd/gphotos2immich.container \
   https://raw.githubusercontent.com/upmcplanetracker/gPhotos2Immich/master/podman/gphotos2immich.container
 ```
 
-Then edit it: set `Environment=TZ=` to your time zone, and uncomment the two `Secret=` / `WEBUI_PASSWORD_FILE` lines once the secret from step 2 exists. Settings beyond the compose file, such as `Network=` or another host port, go under `[Container]` as well. The unit also loads on Podman 4.x (the stop timeout uses `PodmanArgs=--stop-timeout=50` rather than `StopTimeout=`).
+Then edit it: set `Environment=TZ=` to your time zone. The unit expects the password secret from step 2. Settings beyond the compose file, such as `Network=` or another host port, go under `[Container]` as well. The unit also loads on Podman 4.x (the stop timeout uses `PodmanArgs=--stop-timeout=50` rather than `StopTimeout=`).
 
 The unit is named after the file: `gphotos2immich.container` becomes `gphotos2immich.service`. If you name the file differently, use that name in the commands below.
 
@@ -92,6 +92,7 @@ systemctl --user restart gphotos2immich
   - Quadlet from this repository, or any setup with `keep-id:uid=1000,gid=1000`: the folder must belong to you, `sudo chown -R "$(id -u):$(id -g)" ~/gphotos2immich`
   - Docker, or rootful Podman: `sudo chown -R 1000:1000 config.json data`
 - **Where the logs are.** `journalctl --user -u gphotos2immich` for the service, or `podman logs -f gphotos2immich` for the container.
+- **"no password is set" at startup.** Create the secret from step 2, or see [CHANGELOG.md](../CHANGELOG.md) for the alternatives.
 - **"no secret with name or id".** The secret from step 2 is missing. Check with `podman secret ls`.
 - **Run it in the foreground.** Stop the service, then run the same settings by hand to see what goes wrong:
 
@@ -137,7 +138,7 @@ Every line starts with the date, time and UTC offset of the container's time zon
 time=2026-12-02T11:40:45-05:00 msg="Syncing Google Photos Album" account="Eric Rickin" album_ref=5de6eafe
 time=2026-12-02T11:41:02-05:00 msg="Sync finished" account="Eric Rickin" album_ref=5de6eafe added=33 skipped=403 failed=0 total=436
 time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Eric Rickin" albums=2 albums_failed=0 added=35 skipped=413 failed=0
-time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Melissa Marks" albums=1 albums_failed=0 added=5 skipped=120 failed=0
+time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Maria Miller" albums=1 albums_failed=0 added=5 skipped=120 failed=0
 time=2026-12-02T11:41:30-05:00 msg="Sync cycle finished" accounts=2 albums=3 albums_failed=0 added=40 skipped=533 failed=0
 ```
 

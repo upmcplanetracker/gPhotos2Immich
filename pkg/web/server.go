@@ -149,7 +149,7 @@ func (s *Server) Start(addr string, sec Security) error {
 		log.Printf("Config Web UI running on http://%s (password protected)", addr)
 	} else {
 		log.Printf("Config Web UI running on http://%s", addr)
-		log.Println("WARNING: the Web UI has no password. Set WEBUI_PASSWORD or WEBUI_PASSWORD_FILE, or bind it with LISTEN_ADDR.")
+		log.Println("WARNING: the Web UI has no password. Anyone who can reach it can use the stored Immich keys and Google sessions. Set WEBUI_PASSWORD_FILE or WEBUI_PASSWORD.")
 	}
 	return srv.ListenAndServe()
 }

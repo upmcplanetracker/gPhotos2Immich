@@ -14,18 +14,18 @@ import (
 	"warreth.dev/gphotos2immich/pkg/preflight"
 )
 
-// switchableImmich accepts every key except "key-missy" while rejectMissy is set.
+// switchableImmich accepts every key except "key-maria" while rejectMaria is set.
 type switchableImmich struct {
 	key         string
-	rejectMissy *atomic.Bool
+	rejectMaria *atomic.Bool
 }
 
 func (s switchableImmich) GetUserOnce(context.Context) (string, string, error) {
-	if s.key == "key-missy" {
-		if s.rejectMissy.Load() {
+	if s.key == "key-maria" {
+		if s.rejectMaria.Load() {
 			return "", "", &immich.HTTPError{StatusCode: 401, Status: "401 Unauthorized"}
 		}
-		return "u-missy", "Missy", nil
+		return "u-maria", "Maria", nil
 	}
 	return "u-eric", "Eric", nil
 }
@@ -47,17 +47,17 @@ func newPreflightApp(t *testing.T) (*App, *atomic.Bool, config.GooglePhotosConfi
 	t.Cleanup(links.Close)
 
 	ericAlbum := config.GooglePhotosConfig{URL: links.URL + "/eric", AlbumName: "Eric's", SyncInterval: "4h"}
-	missyAlbum := config.GooglePhotosConfig{URL: links.URL + "/missy", AlbumName: "Missy's", SyncInterval: "2h", ImmichAccountID: "missy"}
+	mariaAlbum := config.GooglePhotosConfig{URL: links.URL + "/maria", AlbumName: "Maria's", SyncInterval: "2h", ImmichAccountID: "maria"}
 	app := newTestApp(t, "http://immich.test/api")
 	app.UpdateConfig(&config.Config{
 		ApiURL:  "http://immich.test/api",
 		DataDir: app.Config().DataDir,
 		Accounts: []config.AccountMapping{
 			{ID: "eric", Name: "Eric", ImmichUserID: "u-eric", ImmichAPIKey: "key-eric"},
-			{ID: "missy", Name: "Missy", ImmichUserID: "u-missy", ImmichAPIKey: "key-missy"},
+			{ID: "maria", Name: "Maria", ImmichUserID: "u-maria", ImmichAPIKey: "key-maria"},
 		},
 		DefaultImportAccount: "eric",
-		GooglePhotos:         []config.GooglePhotosConfig{ericAlbum, missyAlbum},
+		GooglePhotos:         []config.GooglePhotosConfig{ericAlbum, mariaAlbum},
 	})
 	drain(app.configCh)
 
@@ -67,14 +67,14 @@ func newPreflightApp(t *testing.T) (*App, *atomic.Bool, config.GooglePhotosConfi
 		return &preflight.Runner{
 			Cfg: cfg,
 			NewImmich: func(_, key string) preflight.ImmichProbe {
-				return switchableImmich{key: key, rejectMissy: reject}
+				return switchableImmich{key: key, rejectMaria: reject}
 			},
 			NewWeb: func(string) preflight.WebProbe { return noSession{} },
 			HTTP:   links.Client(),
 			Logger: app.Logger,
 		}
 	}
-	return app, reject, ericAlbum, missyAlbum
+	return app, reject, ericAlbum, mariaAlbum
 }
 
 func drain(ch chan struct{}) {
@@ -98,24 +98,24 @@ func TestSkipBlockedAlbumsWithoutReportRunsEverything(t *testing.T) {
 }
 
 func TestPreflightSkipsAndRequeuesBlockedAlbum(t *testing.T) {
-	app, reject, ericAlbum, missyAlbum := newPreflightApp(t)
+	app, reject, ericAlbum, mariaAlbum := newPreflightApp(t)
 
 	report := app.RunPreflight(context.Background())
 	if app.Preflight() != report {
 		t.Fatal("report not stored")
 	}
-	if _, blocked := report.Blocked(missyAlbum.ScheduleKey()); !blocked {
-		t.Fatalf("missy's album not blocked: %+v", report.Checks)
+	if _, blocked := report.Blocked(mariaAlbum.ScheduleKey()); !blocked {
+		t.Fatalf("maria's album not blocked: %+v", report.Checks)
 	}
 
 	nextRun := map[string]time.Time{}
 	earliest := time.Now().Add(24 * time.Hour)
 	before := time.Now()
-	run, earliest := app.skipBlockedAlbums([]config.GooglePhotosConfig{ericAlbum, missyAlbum}, nextRun, earliest)
+	run, earliest := app.skipBlockedAlbums([]config.GooglePhotosConfig{ericAlbum, mariaAlbum}, nextRun, earliest)
 	if len(run) != 1 || run[0].ScheduleKey() != ericAlbum.ScheduleKey() {
 		t.Fatalf("runnable = %+v", run)
 	}
-	next := nextRun[missyAlbum.ScheduleKey()]
+	next := nextRun[mariaAlbum.ScheduleKey()]
 	if next.Before(before.Add(2*time.Hour)) || next.After(time.Now().Add(2*time.Hour)) {
 		t.Fatalf("skipped album rescheduled at %v, want its 2h interval", next)
 	}
@@ -130,11 +130,11 @@ func TestPreflightSkipsAndRequeuesBlockedAlbum(t *testing.T) {
 	reject.Store(false)
 	drain(app.configCh)
 	report = app.RunPreflight(context.Background())
-	if _, blocked := report.Blocked(missyAlbum.ScheduleKey()); blocked {
+	if _, blocked := report.Blocked(mariaAlbum.ScheduleKey()); blocked {
 		t.Fatal("album still blocked after the key was fixed")
 	}
 	keys := app.takeUnblocked()
-	if len(keys) != 1 || keys[0] != missyAlbum.ScheduleKey() {
+	if len(keys) != 1 || keys[0] != mariaAlbum.ScheduleKey() {
 		t.Fatalf("unblocked = %v", keys)
 	}
 	select {

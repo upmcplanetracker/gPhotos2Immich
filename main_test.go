@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"warreth.dev/gphotos2immich/pkg/web"
 )
 
 // TestFatalStartupErrorReachesStdout runs main in a child process with an
@@ -60,6 +62,27 @@ func TestWebUIDisabledParsesBooleans(t *testing.T) {
 		got, err := webUIDisabled()
 		if got != want.disabled || (err != nil) != want.err {
 			t.Errorf("DISABLE_WEBUI=%q: got %v, err %v", value, got, err)
+		}
+	}
+}
+
+func TestWebUIPasswordIsRequired(t *testing.T) {
+	cases := []struct {
+		password, allow string
+		ok              bool
+	}{
+		{"secret", "", true},
+		{"secret", "false", true},
+		{"", "", false},
+		{"", "false", false},
+		{"", "true", true},
+		{"", "yes", true},
+		{"", "maybe", false},
+	}
+	for _, tc := range cases {
+		t.Setenv("WEBUI_ALLOW_NO_PASSWORD", tc.allow)
+		if err := checkWebUIPassword(web.Security{Password: tc.password}); (err == nil) != tc.ok {
+			t.Errorf("password %q, WEBUI_ALLOW_NO_PASSWORD=%q: %v", tc.password, tc.allow, err)
 		}
 	}
 }

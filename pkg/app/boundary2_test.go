@@ -304,10 +304,10 @@ func TestTruncatedIndexProvesNoDeletion(t *testing.T) {
 }
 
 func TestBlockedAlbumIsRecheckedWithOldReport(t *testing.T) {
-	app, reject, eric, missy := newPreflightApp(t)
+	app, reject, eric, maria := newPreflightApp(t)
 	app.RunPreflight(context.Background())
-	due := []config.GooglePhotosConfig{missy}
-	nextRun := map[string]time.Time{missy.ScheduleKey(): time.Now(), eric.ScheduleKey(): time.Now().Add(time.Hour)}
+	due := []config.GooglePhotosConfig{maria}
+	nextRun := map[string]time.Time{maria.ScheduleKey(): time.Now(), eric.ScheduleKey(): time.Now().Add(time.Hour)}
 	reject.Store(false)
 
 	app.recheckBlockedAlbums(context.Background(), due, nextRun)

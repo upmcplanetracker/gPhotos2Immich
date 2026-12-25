@@ -23,13 +23,14 @@ Image: `ghcr.io/upmcplanetracker/gphotos2immich:latest` (`linux/amd64` only).
 3. Open the Web UI on port 8080, connect Immich, add an account with browser cookies for `photos.google.com`, and use **Albums → Choose from Google Photos**.
 
 > [!IMPORTANT]
-> Without a password the Web UI is open to anyone who can reach it, and it holds Immich API keys and Google session cookies. Set `WEBUI_PASSWORD` / `WEBUI_PASSWORD_FILE` or bind it to localhost with `LISTEN_ADDR`.
+> The Web UI needs a password, because it holds Immich API keys and Google session cookies. Put `WEBUI_PASSWORD=...` in `.env` for Compose; the Quadlet uses a Podman secret ([setup](docs/SETUP.md#podman-quadlet-rootless)). Log in as `admin`.
 
 > [!NOTE]
 > Known limitation: if a Google Photos upload is interrupted, a Live Photo already sent can be reported by gotohp as skipped and left out of an album you own until a browser session is connected for that account.
 
 ## Documentation
 
+- **[CHANGELOG.md](CHANGELOG.md)**: breaking changes and security fixes
 - **[CONFIGURATION.md](CONFIGURATION.md)**: every option, environment variables, data files and crash safety, accounts and import owners, the album picker and auto-add, Google Photos upload, private albums, notifications and HTTP endpoints
 - **[docs/SETUP.md](docs/SETUP.md)**: [changes from original repo](docs/SETUP.md#changes-from-original-repo), Quadlet install, troubleshooting, logging and releasing
 - [home-assistant.yaml](home-assistant.yaml): Home Assistant example
