@@ -79,6 +79,8 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		s.accountsMu.Lock()
 		defer s.accountsMu.Unlock()
 
+		// An empty key keeps the stored one.
+		in.ImmichAPIKey = submittedSecret(in.ImmichAPIKey, "")
 		saved, err := sb.SaveAccount(ctx, in)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -92,7 +94,7 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		s.notifyConfigChange()
 
 		resp := accountsResponse(ctx, sb, s.configPath)
-		resp["account"] = saved
+		resp["account"] = maskAccount(saved)
 		json.NewEncoder(w).Encode(resp)
 
 	case http.MethodDelete:
@@ -218,12 +220,12 @@ func accountsResponse(ctx context.Context, sb *syncback.Service, configPath stri
 
 	if sb == nil {
 		if cfg != nil {
-			resp["accounts"] = offlineAccountStatuses(cfg.Accounts)
+			resp["accounts"] = maskAccounts(offlineAccountStatuses(cfg.Accounts))
 		}
 		return resp
 	}
 	resp["primary"] = sb.PrimaryStatus(ctx, cfg)
-	resp["accounts"] = sb.AccountMappings(ctx)
+	resp["accounts"] = maskAccounts(sb.AccountMappings(ctx))
 	resp["routing"] = sb.RoutingPreview(ctx, cfg)
 	return resp
 }
@@ -271,7 +273,7 @@ func (s *Server) handlePrimaryProfile(w http.ResponseWriter, r *http.Request) {
 	if apiURL == "" {
 		apiURL = strings.TrimSpace(cfg.ApiURL)
 	}
-	apiKey := strings.TrimSpace(req.ApiKey)
+	apiKey := strings.TrimSpace(submittedSecret(req.ApiKey, ""))
 	if apiKey == "" {
 		apiKey = strings.TrimSpace(cfg.EffectiveApiKey())
 	}
@@ -565,9 +567,11 @@ func (s *Server) handleSetupAccount(w http.ResponseWriter, r *http.Request) {
 	cachedImmichUserMu.Unlock()
 	s.notifyConfigChange()
 
+	account := existingCfg.Accounts[setupIndex]
+	account.ImmichAPIKey = maskSecret(account.ImmichAPIKey)
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"ok":      true,
-		"account": existingCfg.Accounts[setupIndex],
+		"account": account,
 	})
 }
 

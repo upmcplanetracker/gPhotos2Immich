@@ -4,16 +4,18 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 
 ## Changes from original repo
 
-Compared on **December 24, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `71a31bd` (November 18, 2026, v1.14.5). The fork's version is **v1.1.5**; the two number their versions separately. This fork started from that commit in December 2026, and the original has no newer ones.
+Compared on **December 24, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `71a31bd` (November 18, 2026, v1.14.5). The fork's version is **v1.1.6**; the two number their versions separately. This fork started from that commit in December 2026, and the original has no newer ones.
 
 Both are licensed under AGPL-3.0, which requires a fork to keep the same license. The Web UI links to this fork's source code in its footer, because the AGPL requires a modified version to offer it to its users. If you change the code yourself, point that link in `pkg/web/index.html` at your own copy.
 
 - **Album picker.** Choose albums from your Google account (owned and shared) instead of pasting share links. Albums without a share link sync on a schedule as *private albums* through the account's browser session, and originals are downloaded. The original can import a private album by hand, but not on a schedule.
 - **Auto-add new albums (optional).** Watches a Google account and adds new albums that have a share link to the sync list. The first scan records a baseline, and removed albums stay removed.
 - **Hardening.**
-  - Optional Web UI password (`WEBUI_PASSWORD` / `WEBUI_PASSWORD_FILE`) and a bind address (`LISTEN_ADDR`).
+  - The Web UI needs a password (`WEBUI_PASSWORD_FILE` / `WEBUI_PASSWORD`), unless `WEBUI_ALLOW_NO_PASSWORD=true`. The original's has none. `LISTEN_ADDR` sets the bind address.
   - Failed logins are logged with the username and IP, and an IP is locked out after 5 wrong logins (`WEBUI_LOGIN_MAX_FAILURES`, `WEBUI_LOGIN_LOCKOUT`, `WEBUI_TRUSTED_PROXIES`).
   - Request timeouts, body limits, cross-site request blocking and security headers.
+  - Stored Immich API keys and the ntfy token are never sent to the browser. The original's `/api/config` returns `config.json` as it is, keys included.
+  - The Immich API key isn't forwarded when the Immich address redirects to another host.
   - Runs as UID 1000 with no root entrypoint, works with a read-only root filesystem and all capabilities dropped, and has a built-in health check.
 - **Crash safety.** State files are written atomically and flushed; damaged ones are moved aside instead of overwritten; interrupted imports, private imports and Google uploads resume instead of starting over; a `config.json` write cut short by a restart is finished on the next start; album creation never makes duplicates after a timeout or a failed album listing. Details in [Data files and crash safety](../CONFIGURATION.md#data-files-and-crash-safety).
 - **Per-account imports.** An album with an import owner is imported entirely with that account's Immich key (uploads, album, descriptions), into that person's library. The original uploads with the main key.
@@ -37,7 +39,7 @@ curl -fsSL -o ~/.config/containers/systemd/gphotos2immich.container \
   https://raw.githubusercontent.com/upmcplanetracker/gPhotos2Immich/master/podman/gphotos2immich.container
 ```
 
-Then edit it: set `Environment=TZ=` to your time zone, and uncomment the two `Secret=` / `WEBUI_PASSWORD_FILE` lines once the secret from step 2 exists. Settings beyond the compose file, such as `Network=` or another host port, go under `[Container]` as well. The unit also loads on Podman 4.x (the stop timeout uses `PodmanArgs=--stop-timeout=50` rather than `StopTimeout=`).
+Then edit it: set `Environment=TZ=` to your time zone. The unit expects the password secret from step 2. Settings beyond the compose file, such as `Network=` or another host port, go under `[Container]` as well. The unit also loads on Podman 4.x (the stop timeout uses `PodmanArgs=--stop-timeout=50` rather than `StopTimeout=`).
 
 The unit is named after the file: `gphotos2immich.container` becomes `gphotos2immich.service`. If you name the file differently, use that name in the commands below.
 
@@ -46,6 +48,7 @@ The unit is named after the file: `gphotos2immich.container` becomes `gphotos2im
 ```bash
 mkdir -p ~/gphotos2immich/data
 [ -f ~/gphotos2immich/config.json ] || echo '{"googlePhotos": []}' > ~/gphotos2immich/config.json
+chmod 600 ~/gphotos2immich/config.json    # it will hold your Immich API keys
 ```
 
 **2. Create the Web UI password as a Podman secret.** You don't write a secret file yourself. `Secret=` in the unit refers to a Podman secret, which Podman mounts at `/run/secrets/webui_password` when the container starts. The prompt below keeps the password out of your shell history:
@@ -89,6 +92,7 @@ systemctl --user restart gphotos2immich
   - Quadlet from this repository, or any setup with `keep-id:uid=1000,gid=1000`: the folder must belong to you, `sudo chown -R "$(id -u):$(id -g)" ~/gphotos2immich`
   - Docker, or rootful Podman: `sudo chown -R 1000:1000 config.json data`
 - **Where the logs are.** `journalctl --user -u gphotos2immich` for the service, or `podman logs -f gphotos2immich` for the container.
+- **"no password is set" at startup.** Create the secret from step 2, or see [CHANGELOG.md](../CHANGELOG.md) for the alternatives.
 - **"no secret with name or id".** The secret from step 2 is missing. Check with `podman secret ls`.
 - **Run it in the foreground.** Stop the service, then run the same settings by hand to see what goes wrong:
 
@@ -134,7 +138,7 @@ Every line starts with the date, time and UTC offset of the container's time zon
 time=2026-12-02T11:40:45-05:00 msg="Syncing Google Photos Album" account="Eric Rickin" album_ref=5de6eafe
 time=2026-12-02T11:41:02-05:00 msg="Sync finished" account="Eric Rickin" album_ref=5de6eafe added=33 skipped=403 failed=0 total=436
 time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Eric Rickin" albums=2 albums_failed=0 added=35 skipped=413 failed=0
-time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Melissa Marks" albums=1 albums_failed=0 added=5 skipped=120 failed=0
+time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Maria Miller" albums=1 albums_failed=0 added=5 skipped=120 failed=0
 time=2026-12-02T11:41:30-05:00 msg="Sync cycle finished" accounts=2 albums=3 albums_failed=0 added=40 skipped=533 failed=0
 ```
 

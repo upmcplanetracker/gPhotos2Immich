@@ -5451,7 +5451,8 @@
                 const res = await fetch('/api/test-connection', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ apiURL, apiKey })
+                    // apiKey is a placeholder; the server tests this account's stored key
+                    body: JSON.stringify({ apiURL, apiKey, accountId: account.id || '' })
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(data.error || 'Connection failed');

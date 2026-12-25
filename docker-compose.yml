@@ -16,7 +16,10 @@ services:
       - TZ=UTC
       - PORT=8080
       # - LISTEN_ADDR=0.0.0.0           # inside the container; restrict with the ports mapping above
-      # - WEBUI_PASSWORD_FILE=/run/secrets/webui_password
+      # Required. Put WEBUI_PASSWORD=... in a .env file next to this one, or use a
+      # Docker secret with WEBUI_PASSWORD_FILE=/run/secrets/webui_password instead.
+      - WEBUI_PASSWORD=${WEBUI_PASSWORD:?set it in .env}
+      # - WEBUI_ALLOW_NO_PASSWORD=true   # run without a password (not recommended)
       # - WEBUI_USER=admin
       # - WEBUI_LOGIN_MAX_FAILURES=5     # wrong logins before an IP is locked out; 0 = log only
       # - WEBUI_LOGIN_LOCKOUT=15m        # first lockout; repeats double, up to 24h

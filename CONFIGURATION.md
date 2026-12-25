@@ -15,15 +15,16 @@ The `IMMICH_API_KEY` and `IMMICH_API_URL` environment variables override the cor
 | `PORT` | `8080` | Web UI port, 1 to 65535. Anything else stops startup with an error. |
 | `LOG_HEARTBEAT_MINUTES` | `60` | Minutes without log output before a `Heartbeat` line shows the next scheduled jobs. `0` turns it off. |
 | `LISTEN_ADDR` | all interfaces | Address the Web UI binds to, e.g. `127.0.0.1` or a LAN IP. Combined with `PORT`. |
-| `WEBUI_PASSWORD` | none | Enables HTTP Basic authentication for every route except `GET /healthz`. Without it the Web UI is open and a warning is logged at startup. |
+| `WEBUI_PASSWORD` | none | Password for HTTP Basic authentication on every route except `GET /healthz`. This or `WEBUI_PASSWORD_FILE` is required; without one the app doesn't start. |
 | `WEBUI_PASSWORD_FILE` | none | Reads the password from a file (a Podman or Docker secret). Wins over `WEBUI_PASSWORD`. A trailing newline is ignored. An empty file stops startup, because it would turn the login off. |
+| `WEBUI_ALLOW_NO_PASSWORD` | `false` | `true` starts the Web UI without a password. Anyone who can reach the port can then use the stored Immich keys and Google sessions. |
 | `WEBUI_USER` | `admin` | Basic authentication user name. |
 | `DISABLE_WEBUI` | `false` | `true`/`1`/`yes`/`on` runs without the Web UI. An unrecognized value stops startup with an error instead of leaving the UI on. |
 | `WEBUI_LOGIN_MAX_FAILURES` | `5` | Wrong logins one client IP may make within `WEBUI_LOGIN_LOCKOUT` before it is locked out. `0` turns the lockout off (failed logins are still logged). |
 | `WEBUI_LOGIN_LOCKOUT` | `15m` | Length of the first lockout and the window in which failures are counted. A repeat lockout within a day doubles, up to 24 hours. |
 | `WEBUI_TRUSTED_PROXIES` | none | Comma-separated IPs or CIDR ranges of reverse proxies, e.g. `10.89.0.0/16`. Requests from them are attributed to the right-most `X-Forwarded-For` address that is not a trusted proxy. |
 
-The Web UI always sends `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a Content Security Policy. It caps request bodies at 4 MiB and refuses state-changing requests (`POST`, `DELETE`) that a browser sends from another site. Scripts such as curl or Home Assistant, which send no browser headers, are not affected. Basic authentication covers them when a password is set: Home Assistant's `rest_command` takes `username`/`password`.
+The Web UI always sends `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a Content Security Policy. It caps request bodies at 4 MiB and refuses state-changing requests (`POST`, `DELETE`) that a browser sends from another site. Scripts such as curl or Home Assistant, which send no browser headers, are not affected. Basic authentication covers them: Home Assistant's `rest_command` takes `username`/`password`.
 
 #### Failed logins and lockout
 
@@ -329,7 +330,7 @@ Changing the default import account restarts the app because the connection key 
 | `accounts[].webCookiesFile` | string | generated | Optional `cookies.txt` for shared albums and private imports. |
 | `accounts[].isDefault` | bool | `false` | Legacy fallback flag. The Web UI now uses `defaultGoogleAccount`; the backend keeps this field in sync. |
 
-A pasted `oauth_token` is stored by `gotohp-cli` in `googleUpload.gotohpConfig`, and a pasted `cookies.txt` is stored with mode 0600. The Web UI never shows those values again. Account Immich API keys live in `config.json`, so keep that file private.
+A pasted `oauth_token` is stored by `gotohp-cli` in `googleUpload.gotohpConfig`, and a pasted `cookies.txt` is stored with mode 0600. The Web UI never shows those values again. Account Immich API keys and the ntfy token live in `config.json`, so keep that file private (`chmod 600`). The server never sends them to the browser either: `/api/config` and `/api/accounts` answer `__stored__` in their place, and sending `__stored__` back keeps the stored value.
 
 ### Reset accounts
 
@@ -412,7 +413,7 @@ When the Web UI is enabled, the embedded server provides the following endpoints
 | `/api/logs` | `GET` | Return the latest raw application logs. |
 | `/api/activity` | `GET` | Return the structured activity snapshot used by the dashboard. |
 | `/api/live` | `GET` | Server-Sent Events stream with activity snapshots and structured events. |
-| `/api/config` | `GET` / `POST` | Retrieve or update the application configuration. |
+| `/api/config` | `GET` / `POST` | Retrieve or update the application configuration. Stored keys and tokens read as `__stored__`; posting that back keeps them. |
 | `/api/immich/users` | `GET` | List Immich users for the account wizard dropdown. |
 | `/api/accounts` | `GET` / `POST` / `DELETE` | Read accounts plus the two defaults; save one account; or delete one by `?id=<id>` or `{"id":"..."}`. |
 | `/api/accounts/reset` | `POST` | Remove all accounts, credentials, notification target, ntfy token, and Immich album IDs while keeping album URLs and intervals. |

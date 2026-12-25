@@ -114,9 +114,10 @@ func WriteFileInPlace(path string, data []byte, perm os.FileMode) error {
 // so RecoverReplace can finish a write that was cut short. An empty journal
 // path skips the journal. When the in-place write fails (disk full), the previous
 // content is put back, so a running program does not go on with a truncated
-// file. The existing file mode is kept.
+// file. The existing file mode is kept; a new file is private (0600), because
+// config.json holds API keys.
 func ReplaceFile(path string, data []byte, journal string) error {
-	mode := os.FileMode(0644)
+	mode := os.FileMode(0600)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
