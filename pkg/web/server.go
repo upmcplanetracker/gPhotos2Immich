@@ -384,6 +384,8 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 		"dataDir":                newCfg.DataDir,
 		"dedupMode":              newCfg.DedupMode,
 		"updateExistingMetadata": newCfg.UpdateExistingMetadata,
+		"repairTimes":            newCfg.RepairTimes,
+		"reuseExistingFiles":     newCfg.ReuseExistingFiles,
 		"uiMode":                 newCfg.UIMode,
 	} {
 		if _, ok := raw[key]; ok {

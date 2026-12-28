@@ -58,6 +58,8 @@ type App struct {
 	// be fetched (see retryMotionVideo).
 	sidecarMu     sync.Mutex
 	sidecarMisses map[string]int
+	// times counts what repairTime found in the running cycle.
+	times timeRepairs
 	// reported remembers the album failures that were notified.
 	reported notify.Repeats
 	// nextSync is when the sync loop next runs an album, for the heartbeat.
@@ -175,6 +177,9 @@ func New(cfg *config.Config) (*App, error) {
 		StagingRoot: filepath.Join(dataDir, "private-staging"),
 		OnUploaded: func(assetID, description string, takenAt time.Time, duplicate bool) {
 			application.queueUploadDescription("", assetID, description, takenAt, duplicate)
+		},
+		FindFile: func(ctx context.Context, hash string) string {
+			return application.existingFile(ctx, logger, client, hash)
 		},
 	})
 	return application, nil
@@ -676,12 +681,18 @@ const (
 // Any other difference is left alone: the file's own date and zone, and a date
 // changed in Immich, go before what Google says.
 func tookUTCForLocal(asset *immich.Asset, takenAt string) bool {
+	return immich.IsUTC(asset.ExifInfo.TimeZone) && showsUTC(asset.LocalDateTime, takenAt)
+}
+
+// showsUTC reports whether the time shown in the timeline is the UTC time of
+// takenAt.
+func showsUTC(shown, takenAt string) bool {
 	want, err := time.Parse(takenAtLayout, takenAt)
-	if err != nil || !immich.IsUTC(asset.ExifInfo.TimeZone) {
+	if err != nil {
 		return false
 	}
-	shown, err := time.Parse(time.RFC3339, asset.LocalDateTime)
-	return err == nil && shown.Sub(want.UTC()).Abs() <= sameTakenTime
+	at, err := time.Parse(time.RFC3339, shown)
+	return err == nil && at.Sub(want.UTC()).Abs() <= sameTakenTime
 }
 
 func (a *App) maybeQueueDescription(account, assetID string, p googlephotos.Photo, albumTitle, albumURL string, globalAssets *immich.AssetIndex) {
@@ -923,6 +934,7 @@ func (a *App) Run(ctx context.Context) error {
 
 		if len(due) > 0 {
 			a.nextSync.Store(nil)
+			a.times.reset()
 			progress.BeginCycle(len(due))
 			a.logImmichVersion(ctx)
 			// Fetch album list and global assets from Immich once per sync cycle
@@ -983,6 +995,7 @@ func (a *App) Run(ctx context.Context) error {
 				}
 			}
 			a.logCycleTotals(results)
+			a.reportTimes()
 			// A cycle cut short by a shutdown is not a failure to report.
 			if a.Notifier != nil && ctx.Err() == nil {
 				if len(failedAlbums) > 0 || failed > 0 {
@@ -1250,6 +1263,9 @@ func (a *App) prefetchAlbumAssets(ctx context.Context, albumId string, logger *s
 	}
 	for _, asset := range albumDetails.Assets {
 		index.Add(asset.Id, asset.OriginalFileName, "", "")
+		if asset.ShownAt != "" {
+			index.ShownAt[asset.Id] = asset.ShownAt
+		}
 	}
 	logger.Debug("Pre-fetched album assets", "count", index.Count)
 	return index
@@ -1575,6 +1591,7 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 		a.recoverDescription(account, stateKey, assetId, p, albumTitle, albumURL, globalAssets)
 		a.State.Set(stateKey, assetId)
 		a.maybeQueueDescription(account, assetId, p, albumTitle, albumURL, globalAssets)
+		a.repairTime(ctx, logger, client, account, assetId, p.TakenAt, albumAssets, globalAssets)
 		return "", false, 0, 0, nil
 	}
 
@@ -1585,7 +1602,17 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 		a.recoverDescription(account, stateKey, assetId, p, albumTitle, albumURL, globalAssets)
 		a.State.Set(stateKey, assetId)
 		a.maybeQueueDescription(account, assetId, p, albumTitle, albumURL, globalAssets)
+		a.repairTime(ctx, logger, client, account, assetId, p.TakenAt, albumAssets, globalAssets)
 		return assetId, false, 0, 0, nil
+	}
+
+	// The user's own copy of a photo, which has its own file name. It is not in
+	// the global index, so below it would count as deleted, and with
+	// dedupMode=repair it would be downloaded again by every sync.
+	if known, ok := a.State.Get(stateKey); ok && globalAssets != nil && !globalAssets.IDs[known] &&
+		albumAssets.HasType(known, isVideoItem) {
+		logger.Debug("Asset already in album (persistent dedup cache)", "id", known, "filename", baseName)
+		return "", false, 0, 0, nil
 	}
 
 	// Persistent local state catches assets uploaded under a different
@@ -1596,6 +1623,7 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 	case stateUse:
 		logger.Debug("Asset found in persistent dedup cache", "id", stateAssetID, "filename", baseName)
 		a.maybeQueueDescription(account, stateAssetID, p, albumTitle, albumURL, globalAssets)
+		a.repairTime(ctx, logger, client, account, stateAssetID, p.TakenAt, globalAssets)
 		return stateAssetID, false, 0, 0, nil
 	case stateSkip:
 		logger.Debug("State asset no longer exists in Immich, skipping (dedupMode=safe)",
@@ -1624,6 +1652,15 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 	if cfg.SkipVideos && p.IsVideo {
 		logger.Debug("Skipping video item", "id", p.ID)
 		return "", false, 0, 0, nil
+	}
+
+	if stateAction != stateReprocess {
+		if assetId := a.existingFile(ctx, logger, client, p.FileHash); assetId != "" {
+			logger.Debug("Original file is already in Immich, adding it to the album", "id", assetId, "filename", baseName)
+			a.State.Set(stateKey, assetId)
+			a.queueUploadDescription(account, assetId, buildDescription(p, albumTitle, albumURL), p.TakenAt, true)
+			return assetId, false, 0, 0, nil
+		}
 	}
 
 	logger.Debug("Downloading item", "id", safeId)

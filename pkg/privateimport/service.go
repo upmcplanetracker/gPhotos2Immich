@@ -51,6 +51,11 @@ type Service struct {
 	// description sent with an upload, so the app writes it afterwards, and the
 	// time zone of takenAt where Immich finds none in the file.
 	OnUploaded func(assetID, description string, takenAt time.Time, duplicate bool)
+	// OnKnown is called for every item imported earlier.
+	OnKnown func(assetID string, takenAt time.Time)
+	// FindFile returns the Immich asset that already holds the original file with
+	// this SHA-1, or "" to download the item.
+	FindFile func(ctx context.Context, sha1 string) string
 }
 
 // Request describes one private import.
@@ -182,6 +187,9 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 	for _, item := range items {
 		if assetID, ok := s.State.Get(req.StateNamespace + "gp_private_" + item.Key); ok && assetID != "" {
 			known = append(known, assetID)
+			if s.OnKnown != nil {
+				s.OnKnown(assetID, item.TakenAt)
+			}
 		}
 	}
 	if len(known) > 0 {
@@ -201,6 +209,20 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 		stateKey := req.StateNamespace + "gp_private_" + item.Key
 		if _, ok := s.State.Get(stateKey); ok {
 			summary.Skipped++
+			if progress != nil {
+				progress(summary)
+			}
+			continue
+		}
+
+		if existing := s.existingFile(ctx, item); existing != "" {
+			if err := s.Immich.AddAssetsToAlbum(ctx, albumID, []string{existing}); err != nil {
+				logger.Warn("Could not add an original that is already in Immich to the album", "media_key", item.Key, "error", err)
+				summary.Failed++
+			} else {
+				s.State.Set(stateKey, existing)
+				summary.Skipped++
+			}
 			if progress != nil {
 				progress(summary)
 			}
@@ -278,6 +300,13 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 		}
 	}
 	return summary, nil
+}
+
+func (s *Service) existingFile(ctx context.Context, item gphotosweb.MediaItem) string {
+	if s.FindFile == nil || item.FileHash == "" {
+		return ""
+	}
+	return s.FindFile(ctx, item.FileHash)
 }
 
 // ListAlbums returns private albums only. Shared albums belong to the public

@@ -2,14 +2,20 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/gPhotos2Immich/releases).
 
-## v1.1.9
+## v1.2.0
 
-No breaking changes. Photos and videos already imported or uploaded are not changed.
+No breaking changes. Photos and videos already imported or uploaded are only changed if you turn on `repairTimes`.
+
+**New, both off by default** (Web UI: **Deduplication → Existing photos**)
+
+- **Repair times** (`repairTimes`): corrects the time of videos and photos imported earlier, see the second fix below. The log says how many need it. See [Time zones](CONFIGURATION.md#time-zones).
+- **Use originals already in Immich** (`reuseExistingFiles`): if the original file is in Immich, for example from a phone backup, it goes into the album and no second copy is downloaded. See [Originals already in Immich](CONFIGURATION.md#originals-already-in-immich).
 
 **Google Photos → Immich**
 
 - **Live Photos could lose the photo.** Google removes Apple's markers from some of them. The clip was then taken for a video and imported alone. The photo is now kept, with its clip.
 - **Videos showed the wrong hour, and evening ones the next day.** Video files hold UTC only. New imports get the time zone Google has for them. The file's own time zone, and dates changed in Immich, go first. Needs the `asset.update` permission.
+- With `dedupMode` `repair`, photos that Immich already had under their own name were downloaded again by every sync.
 - **An album of another user could get your photos.** Immich 3 and later also list albums shared with you, and one with the right name was used. Only your own are matched by name now. An album already in use stays; to import into someone else's, choose it in the Web UI.
 
 **Immich → Google Photos**

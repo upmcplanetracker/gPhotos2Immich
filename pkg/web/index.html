@@ -1846,6 +1846,20 @@
                                 </div>
                                 <span class="switch"><input type="checkbox" id="updateExistingMetadata"><span class="switch-track"></span></span>
                             </label>
+                            <label class="toggle">
+                                <div class="toggle-text">
+                                    <div class="toggle-title">Repair times</div>
+                                    <div class="toggle-desc">Corrects videos and photos imported earlier that Immich shows some hours off, at their UTC time. Dates you changed yourself are left alone.</div>
+                                </div>
+                                <span class="switch"><input type="checkbox" id="repairTimes"><span class="switch-track"></span></span>
+                            </label>
+                            <label class="toggle">
+                                <div class="toggle-text">
+                                    <div class="toggle-title">Use originals already in Immich</div>
+                                    <div class="toggle-desc">If the original file is in Immich, for example from a phone backup, it is added to the album instead of downloading a second copy. Edits made in Google Photos may then be missing.</div>
+                                </div>
+                                <span class="switch"><input type="checkbox" id="reuseExistingFiles"><span class="switch-track"></span></span>
+                            </label>
                         </div>
                     </section>
 
@@ -5056,6 +5070,8 @@
                 $('skipVideos').checked = !!config.skipVideos;
                 $('dataDir').value = config.dataDir || '';
                 $('updateExistingMetadata').checked = !!config.updateExistingMetadata;
+                $('repairTimes').checked = !!config.repairTimes;
+                $('reuseExistingFiles').checked = !!config.reuseExistingFiles;
                 setDedupMode(config.dedupMode || 'safe');
 
                 const googleUpload = config.googleUpload || {};
@@ -5304,6 +5320,8 @@
                 dataDir: $('dataDir').value.trim(),
                 dedupMode: mode,
                 updateExistingMetadata: $('updateExistingMetadata').checked,
+                repairTimes: $('repairTimes').checked,
+                reuseExistingFiles: $('reuseExistingFiles').checked,
                 uiMode: state.uiMode,
                 googlePhotos: qsa('#albumList .album-row').map(row => ({
                     url: row.querySelector('[data-field="url"]').value.trim(),

@@ -9,6 +9,8 @@
   "skipVideos": false,
   "dedupMode": "safe",
   "updateExistingMetadata": false,
+  "repairTimes": false,
+  "reuseExistingFiles": false,
   "uiMode": "advanced",
   "accounts": [
     {

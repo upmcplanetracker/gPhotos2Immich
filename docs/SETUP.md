@@ -4,9 +4,14 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 
 ## Changes from original repo
 
-Compared on **December 28, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `4497650` (December 27, 2026, v1.14.8). The fork's version is **v1.1.9**; the two number their versions separately. This fork started from v1.14.5 (`71a31bd`) in December 2026 and doesn't merge from the original.
+Compared on **December 28, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `4497650` (December 27, 2026, v1.14.8). The fork's version is **v1.2.0**; the two number their versions separately. This fork started from v1.14.5 (`71a31bd`) in December 2026 and doesn't merge from the original.
 
-**Only in the original:** a tool that finds photos and videos imported earlier without a time zone and corrects them, downloads that go to disk when memory runs short (here only videos do), recognizing photos that are already in Immich by checksum before downloading them (here Immich does that after the upload), and a few Web UI additions. New imports get their time zone in both. The other fixes of v1.14.6 to v1.14.8 were already here or are in v1.1.9.
+**Only in the original:** downloads that go to disk when memory runs short (here only videos do), and a few Web UI additions. The fixes of v1.14.6 to v1.14.8 were already here or are in v1.2.0.
+
+**In both, but different:**
+
+- **Times of earlier imports.** The original's Web UI offers to correct them with a button. Here it is a setting (`repairTimes`), applied by each sync, also to scheduled private albums, and only where Immich shows exactly the UTC time.
+- **Photos already in Immich.** Both can recognize the original by its checksum before downloading. The original always does, but only for files it knows from the album or its own imports. Here it is a setting (`reuseExistingFiles`, off by default because edits made in Google Photos may be missing), and the whole library is checked.
 
 **Only in this fork:**
 
