@@ -205,6 +205,12 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// GET is allowed for Home Assistant, but it starts something, so another
+	// website must not be able to do it with an image or a link.
+	if !sameOrigin(r) {
+		http.Error(w, "Cross-origin request blocked", http.StatusForbidden)
+		return
+	}
 
 	if s.OnSyncTrigger != nil {
 		go s.OnSyncTrigger()

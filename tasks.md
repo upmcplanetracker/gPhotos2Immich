@@ -62,3 +62,13 @@
 
 - [ ] Live Immich 4: one sync on pihole1; check the "Immich version" log line.
 - [ ] Immich 5 isn't released; its behavior is taken from the deprecations in 4.0.
+
+# Tasks: fourth audit (see plan.md)
+
+- [x] W1 to W7 with tests
+- [x] Docs: CHANGELOG.md, CONFIGURATION.md, comparison in docs/SETUP.md
+
+### Not verifiable here
+
+- [ ] W2: import a new evening video and check its day in Immich.
+- [ ] W4: upload one Pixel motion photo and check that Google shows a single item.

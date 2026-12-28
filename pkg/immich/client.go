@@ -50,6 +50,34 @@ type Album struct {
 	// Truncated is set when the server stopped paginating before the end, so
 	// Assets does not hold the whole album.
 	Truncated bool `json:"-"`
+	// AssetCount is what the album list has instead of the assets.
+	AssetCount int `json:"assetCount"`
+	// OwnerID is only sent by Immich before version 3; see Owner.
+	OwnerID    string      `json:"ownerId,omitempty"`
+	AlbumUsers []AlbumUser `json:"albumUsers,omitempty"`
+}
+
+// AlbumUser is one user who can see an album.
+type AlbumUser struct {
+	Role string `json:"role"`
+	User struct {
+		ID string `json:"id"`
+	} `json:"user"`
+}
+
+// Owner returns the ID of the user the album belongs to, or "" when Immich did
+// not say. Since version 3 the album list also holds albums that other users
+// share with the key's user, and the owner is one of the album's users.
+func (a Album) Owner() string {
+	if a.OwnerID != "" {
+		return a.OwnerID
+	}
+	for _, user := range a.AlbumUsers {
+		if user.Role == "owner" {
+			return user.User.ID
+		}
+	}
+	return ""
 }
 
 // AlbumAsset is one asset inside an album listing.
@@ -405,7 +433,7 @@ func (c *Client) GetAlbums(ctx context.Context) ([]Album, error) {
 	return albums, nil
 }
 
-// ListAlbums returns every album owned by the API key's user.
+// ListAlbums returns the albums the API key's user can see.
 func (c *Client) ListAlbums(ctx context.Context) ([]Album, error) {
 	body, err := c.request(ctx, "GET", "albums", nil, "")
 	if err != nil {
@@ -1101,8 +1129,11 @@ type Asset struct {
 	FileCreatedAt    time.Time `json:"fileCreatedAt"`
 	Checksum         string    `json:"checksum"`
 	OwnerID          string    `json:"ownerId"`
-	ExifInfo         struct {
+	// LocalDateTime is the time shown in the timeline, written as if it were UTC.
+	LocalDateTime string `json:"localDateTime"`
+	ExifInfo      struct {
 		Description string `json:"description"`
+		TimeZone    string `json:"timeZone"`
 	} `json:"exifInfo"`
 }
 
@@ -1206,15 +1237,29 @@ func (c *Client) DownloadAssetToFile(ctx context.Context, assetID, path string) 
 	return nil
 }
 
-// UpdateAssetDescription replaces an asset's description. Immich v3 no longer
-// accepts description on upload, so this is called after metadata extraction.
-func (c *Client) UpdateAssetDescription(ctx context.Context, assetID, description string) error {
-	payload, err := json.Marshal(map[string]string{"description": description})
+// UpdateAsset replaces an asset's description and, unless takenAt is empty, its
+// capture time (RFC 3339 with a UTC offset). Immich v3 no longer accepts a
+// description on upload, so this is called after metadata extraction.
+func (c *Client) UpdateAsset(ctx context.Context, assetID, description, takenAt string) error {
+	update := map[string]string{"description": description}
+	if takenAt != "" {
+		update["dateTimeOriginal"] = takenAt
+	}
+	payload, err := json.Marshal(update)
 	if err != nil {
-		return fmt.Errorf("failed to marshal description payload: %w", err)
+		return fmt.Errorf("failed to marshal asset update: %w", err)
 	}
 	if err := c.updateAsset(ctx, assetID, payload); err != nil {
-		return fmt.Errorf("failed to update description for asset %s: %w", assetID, err)
+		return fmt.Errorf("failed to update asset %s: %w", assetID, err)
 	}
 	return nil
+}
+
+// IsUTC reports whether an asset's timeZone is UTC or not set.
+func IsUTC(timeZone string) bool {
+	switch strings.ToUpper(strings.TrimSpace(timeZone)) {
+	case "", "UTC", "GMT", "Z", "UTC+0", "UTC+00:00", "+00:00", "ETC/UTC", "ETC/GMT":
+		return true
+	}
+	return false
 }

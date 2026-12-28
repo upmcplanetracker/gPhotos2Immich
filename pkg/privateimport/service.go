@@ -48,8 +48,9 @@ type Service struct {
 	Logger      *slog.Logger
 	StagingRoot string
 	// OnUploaded is called for every uploaded item. Immich v3 ignores the
-	// description sent with an upload, so the app writes it afterwards.
-	OnUploaded func(assetID, description string, duplicate bool)
+	// description sent with an upload, so the app writes it afterwards, and the
+	// time zone of takenAt where Immich finds none in the file.
+	OnUploaded func(assetID, description string, takenAt time.Time, duplicate bool)
 }
 
 // Request describes one private import.
@@ -228,7 +229,7 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 			createdAt = item.TakenAt
 		}
 		if createdAt.IsZero() {
-			createdAt = time.Now()
+			createdAt = time.Now().UTC()
 		}
 		description := info.Description
 		if description == "" {
@@ -252,7 +253,7 @@ func (s *Service) Import(ctx context.Context, req Request, progress func(Summary
 		// Before the album add: when that fails, the next run gets "duplicate" for
 		// this file and a duplicate keeps its description.
 		if s.OnUploaded != nil {
-			s.OnUploaded(assetID, description, duplicate)
+			s.OnUploaded(assetID, description, createdAt, duplicate)
 		}
 		if err := s.Immich.AddAssetsToAlbum(ctx, albumID, []string{assetID}); err != nil {
 			logger.Warn("Could not add private import to Immich album", "media_key", item.Key, "error", err)

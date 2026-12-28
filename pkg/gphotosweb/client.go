@@ -27,6 +27,7 @@ import (
 
 	"warreth.dev/gphotos2immich/pkg/fsutil"
 	"warreth.dev/gphotos2immich/pkg/stall"
+	"warreth.dev/gphotos2immich/pkg/util"
 )
 
 const (
@@ -548,7 +549,7 @@ func parseMediaItem(raw json.RawMessage) (MediaItem, bool) {
 		}
 	}
 	if ms := rawInt64(fields, 2); ms != 0 {
-		item.TakenAt = time.UnixMilli(ms).UTC()
+		item.TakenAt = time.UnixMilli(ms).In(util.OffsetZone(rawInt64(fields, 4)))
 	}
 	for i := len(fields) - 1; i >= 0; i-- {
 		var ext map[string]json.RawMessage
@@ -596,7 +597,7 @@ func (c *Client) GetMediaInfo(ctx context.Context, mediaKey string) (MediaInfo, 
 			info.Filename = rawString(record, 2)
 			info.Description = rawString(record, 1)
 			if ms := rawInt64(record, 3); ms != 0 {
-				info.TakenAt = time.UnixMilli(ms).UTC()
+				info.TakenAt = time.UnixMilli(ms).In(util.OffsetZone(rawInt64(record, 4)))
 			}
 			info.Size = rawInt64(record, 5)
 			info.Width = rawInt(record, 6)

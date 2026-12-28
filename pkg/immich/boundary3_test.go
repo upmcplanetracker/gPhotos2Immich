@@ -27,7 +27,7 @@ func TestRedirectedWriteIsAnError(t *testing.T) {
 		http.Redirect(w, r, "/moved", http.StatusMovedPermanently)
 	})
 	started := time.Now()
-	err := client.UpdateAssetDescription(context.Background(), "a", "text")
+	err := client.UpdateAsset(context.Background(), "a", "text", "")
 	if err == nil || gets.Load() != 0 || !strings.Contains(err.Error(), "redirect") {
 		t.Errorf("err = %v, GETs = %d", err, gets.Load())
 	}
@@ -54,7 +54,7 @@ func TestRedirectThatKeepsTheMethodIsFollowed(t *testing.T) {
 		body = r.Method + string(data)
 		io.WriteString(w, `{}`)
 	})
-	if err := client.UpdateAssetDescription(context.Background(), "a", "text"); err != nil || body != `PATCH{"description":"text"}` {
+	if err := client.UpdateAsset(context.Background(), "a", "text", ""); err != nil || body != `PATCH{"description":"text"}` {
 		t.Fatalf("err = %v, body = %q", err, body)
 	}
 }

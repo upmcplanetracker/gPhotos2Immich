@@ -3,6 +3,7 @@ package util
 import (
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // StripExtension removes the file extension from a filename
@@ -21,4 +22,14 @@ func IsVideoFilename(name string) bool {
 	default:
 		return false
 	}
+}
+
+// OffsetZone returns the time zone for the UTC offset Google keeps with each
+// item, in milliseconds. A value that can't be an offset gives UTC.
+func OffsetZone(ms int64) *time.Location {
+	const hour = 3600 * 1000
+	if ms == 0 || ms < -12*hour || ms > 14*hour || ms%60000 != 0 {
+		return time.UTC
+	}
+	return time.FixedZone("", int(ms/1000))
 }

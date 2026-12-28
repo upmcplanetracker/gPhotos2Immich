@@ -434,7 +434,7 @@ func TestImportReportsUploadsAndUnreadableItems(t *testing.T) {
 		Immich:      &refusingImmich{},
 		State:       st,
 		StagingRoot: t.TempDir(),
-		OnUploaded:  func(id, description string, _ bool) { described = append(described, id+": "+description) },
+		OnUploaded:  func(id, description string, _ time.Time, _ bool) { described = append(described, id+": "+description) },
 	}
 	summary, err := service.Import(context.Background(), Request{AlbumKey: "P", AlbumTitle: "Trip", ImmichAlbumID: "a"}, nil)
 	var partial *gphotosweb.PartialListError

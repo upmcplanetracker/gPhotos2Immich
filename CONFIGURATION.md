@@ -201,6 +201,10 @@ Settings in the Web UI save automatically as you change them. The top bar shows 
 | `notifications.ntfy.onImportComplete` | bool | `false` | Notify through ntfy when an import finishes. |
 | `notifications.ntfy.onUploadComplete` | bool | `false` | Notify through ntfy when an Immich album finished uploading to Google Photos. |
 
+### Time zones
+
+Most videos hold their time in UTC only, so Immich shows them hours off, and evening ones on the next day. For new imports, the time zone Google has is added in Immich once it has read the file. That happens only if Immich shows the file at exactly its UTC time. A time zone in the file and dates changed in Immich stay as they are. Items imported before v1.1.9 aren't changed.
+
 ## Data files and crash safety
 
 Everything the app remembers lives in the data directory (`/app/data`). Each file is written to a temporary file, flushed and renamed into place, so a crash or power loss leaves either the old or the new version, never a half-written one.
@@ -251,7 +255,7 @@ If you compress originals with a tool such as [immich-compressor](https://github
 | `googlePhotos[].source` | string | empty | `picker`, `auto`, or empty for a pasted link. Informational. |
 | `googlePhotos[].albumName` | string | auto-detected | Optional override for the Immich album name. If omitted, the Google album title is used. After the first sync the Immich album is remembered by its ID, so renaming it in Google or Immich doesn't create a second one; changing `albumName` here selects (or creates) the album with that name. |
 | `googlePhotos[].syncInterval` | string | `24h` | How often to re-check this album (e.g. `12h`, `60m`, `1h30m`). |
-| `googlePhotos[].immichAlbumId` | string | auto-matched | Existing Immich album id. The Web UI selects an exact title match automatically. Leave empty to create the album on the first import when the Google album has photos. The album is looked up and created in the import owner's own library. If Immich's album list cannot be read, the album is skipped for that cycle instead of risking a duplicate album, and retried on the next. |
+| `googlePhotos[].immichAlbumId` | string | auto-matched | Existing Immich album id. The Web UI selects an exact title match among your own albums automatically. Albums that other users share with you are only used if you choose them. Leave empty to create the album on the first import when the Google album has photos. The album is looked up and created in the import owner's own library. If Immich's album list cannot be read, the album is skipped for that cycle instead of risking a duplicate album, and retried on the next. |
 | `googlePhotos[].immichAccountId` | string | default import account | Advanced import owner. Use the account `id` or its Immich user UUID. Empty uses the default import account. An id that matches no account (for example a deleted one) fails the album instead of importing it into the default library. |
 | `googlePhotos[].uploadToGoogle` | bool | `false` | Upload new assets from the linked Immich album back to this shared Google Photos album. Not available for private albums (no `url`). |
 | `googlePhotos[].upload.storageMode` | string | inherited | Per-album override for `quota` or `unlimited`. |
@@ -288,7 +292,7 @@ Browser cookies expire eventually. If **Verify mapping** or an upload reports th
 
 The upload direction also requires the Google album to be shared with you and **Collaborate** to be enabled. The album key is resolved from the public share URL and shown by **Verify mapping**. When a browser session is connected, verification also labels the album as owned or shared.
 
-Live Photos are uploaded as a linked still + video pair by default. Set `skipLivePhotos` to upload only the still.
+Live Photos are uploaded as a linked still + video pair by default. Set `skipLivePhotos` to upload only the still. Motion photos from Android phones are sent as one file, which contains the clip.
 
 #### File types
 
@@ -413,7 +417,7 @@ When the Web UI is enabled, the embedded server provides the following endpoints
 
 | Endpoint | Method | Description |
 | --- | --- | --- |
-| `/api/sync` | `POST` / `GET` | Trigger an immediate sync run of all configured albums outside their normal sync interval. Returns `{"status":"ok","message":"Sync triggered"}`. |
+| `/api/sync` | `POST` / `GET` | Trigger an immediate sync run of all configured albums outside their normal sync interval. Calls that a browser marks as coming from another website are refused. Returns `{"status":"ok","message":"Sync triggered"}`. |
 | `/sync_now` | `POST` / `GET` | Alias for `/api/sync`, convenient for Home Assistant buttons or curl commands. |
 | `/api/status` | `GET` | Return current album synchronization progress, Immich connection status, and `lastRun`/`nextRun` timestamps. |
 | `/sync/status` | `GET` | Alias for `/api/status`. |

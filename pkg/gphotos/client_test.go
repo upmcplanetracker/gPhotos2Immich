@@ -97,6 +97,7 @@ JSON`)
 		"--album", "AF1QipAlbum",
 		"--use-quota",
 		"--pair-live-photos",
+		"--upload-incomplete-live-photos",
 		"--no-tui",
 		"--threads", "2",
 	} {

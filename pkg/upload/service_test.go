@@ -43,6 +43,13 @@ func (f *fakeImmich) DownloadAssetToFile(_ context.Context, id, path string) err
 	return os.WriteFile(path, data, 0644)
 }
 
+// livePair holds the identifier that joins the halves of an iPhone Live Photo.
+var livePair = map[string][]byte{
+	"live1": []byte("still 1A2B3C4D-0000-4000-8000-00000000000F"),
+	"video1": []byte("com.apple.quicktime.content.identifier 1A2B3C4D-0000-4000-8000-00000000000F " +
+		"com.apple.quicktime.still-image-time"),
+}
+
 type fakeGoogle struct {
 	req            gphotos.UploadRequest
 	requests       []gphotos.UploadRequest
@@ -227,7 +234,7 @@ func TestSyncAlbumLivePhotoStagesPair(t *testing.T) {
 			assets: map[string]*immich.Asset{
 				"video1": {Id: "video1", OriginalFileName: "IMG_1.MOV", Type: "VIDEO"},
 			},
-			downloads: map[string][]byte{},
+			downloads: livePair,
 		},
 		Google:      google,
 		State:       state,

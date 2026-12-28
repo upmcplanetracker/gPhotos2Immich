@@ -42,6 +42,7 @@ func TestLivePhotoVideoFailure(t *testing.T) {
 		source := &fakeImmich{
 			album:       newAlbum(row{"live1", "IMG_1.HEIC", "IMAGE", "video1", ""}),
 			assets:      map[string]*immich.Asset{"video1": {Id: "video1", OriginalFileName: "IMG_1.MOV"}},
+			downloads:   livePair,
 			downloadErr: map[string]error{"video1": tt.err},
 		}
 		service := newBoundaryService(t, source, google)

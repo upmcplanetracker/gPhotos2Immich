@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 // U5: the upload worked, the album add did not. The next run gets "duplicate"
@@ -16,7 +17,7 @@ func TestDescriptionIsQueuedWhenTheAlbumAddFails(t *testing.T) {
 		Immich:      &fakeImmich{addErr: errors.New("timeout")},
 		State:       &fakeState{},
 		StagingRoot: t.TempDir(),
-		OnUploaded:  func(id, _ string, _ bool) { queued = append(queued, id) },
+		OnUploaded:  func(id, _ string, _ time.Time, _ bool) { queued = append(queued, id) },
 	}
 	if _, err := service.Import(context.Background(), Request{AlbumKey: "a", AlbumTitle: "A", ImmichAlbumID: "t"}, nil); err != nil {
 		t.Fatal(err)

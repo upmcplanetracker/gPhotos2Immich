@@ -2,6 +2,26 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/gPhotos2Immich/releases).
 
+## v1.1.9
+
+No breaking changes. Photos and videos already imported or uploaded are not changed.
+
+**Google Photos → Immich**
+
+- **Live Photos could lose the photo.** Google removes Apple's markers from some of them. The clip was then taken for a video and imported alone. The photo is now kept, with its clip.
+- **Videos showed the wrong hour, and evening ones the next day.** Video files hold UTC only. New imports get the time zone Google has for them. The file's own time zone, and dates changed in Immich, go first. Needs the `asset.update` permission.
+- **An album of another user could get your photos.** Immich 3 and later also list albums shared with you, and one with the right name was used. Only your own are matched by name now. An album already in use stays; to import into someone else's, choose it in the Web UI.
+
+**Immich → Google Photos**
+
+- **Motion photos from Android phones** put their clip into the Google album as a separate video. Only the photo is sent now; it contains the clip.
+- A Live Photo whose video is gone from Immich was skipped every day instead of being sent as a photo.
+
+**Security**
+
+- Album names and errors can no longer fake log lines or send control codes to the terminal.
+- `GET /api/sync` and `/sync_now` refuse calls that a browser marks as coming from another website.
+
 ## v1.1.8
 
 No breaking changes.

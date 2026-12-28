@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"warreth.dev/gphotos2immich/pkg/util"
 )
 
 // Pre-compiled regexps for scraping performance
@@ -49,6 +52,9 @@ type Photo struct {
 	Width   int
 	Height  int
 	IsVideo bool
+	// IsPhoto is set when the album data says the item is not a video. With
+	// neither set, only the downloaded bytes can tell.
+	IsPhoto bool
 	TakenAt time.Time
 	// Description is reserved for a per-item caption. Google's shared-album
 	// page does not expose captions inline, so this is normally empty.
@@ -479,6 +485,7 @@ func parsePhotoItems(list []interface{}, contributors map[string]string) []Photo
 		}
 
 		timestamp := extractTimestamp(itemArr)
+		isVideo, described := itemMediaType(itemArr)
 
 		photographer := contributors[itemContributorID(itemArr)]
 		if photographer == "" && len(contributors) == 1 {
@@ -495,7 +502,8 @@ func parsePhotoItems(list []interface{}, contributors map[string]string) []Photo
 				URL:          photoURL,
 				Width:        w,
 				Height:       h,
-				IsVideo:      itemIsVideo(itemArr),
+				IsVideo:      isVideo,
+				IsPhoto:      described && !isVideo,
 				TakenAt:      timestamp,
 				Photographer: photographer,
 			})
@@ -515,11 +523,19 @@ func parsePhotoItems(list []interface{}, contributors map[string]string) []Photo
 // opaque, so every metadata object is scanned for the video shape instead of
 // relying on the key alone.
 func itemIsVideo(itemArr []interface{}) bool {
+	isVideo, _ := itemMediaType(itemArr)
+	return isVideo
+}
+
+// itemMediaType is itemIsVideo that also reports whether the item has any
+// metadata object. Without one, "not a video" is only a guess.
+func itemMediaType(itemArr []interface{}) (isVideo, described bool) {
 	for _, part := range itemArr {
 		meta, ok := part.(map[string]interface{})
 		if !ok {
 			continue
 		}
+		described = true
 		for _, v := range meta {
 			entry, ok := v.([]interface{})
 			if !ok || len(entry) < 6 {
@@ -527,11 +543,11 @@ func itemIsVideo(itemArr []interface{}) bool {
 			}
 			mediaType, ok := entry[5].(float64)
 			if ok && mediaType == 4 {
-				return true
+				return true, true
 			}
 		}
 	}
-	return false
+	return false, described
 }
 
 // wizTokens holds Google session tokens needed for pagination requests
@@ -736,12 +752,19 @@ func deduplicatePhotos(photos []Photo) []Photo {
 	return result
 }
 
-// extractTimestamp extracts the best available timestamp from a scraped item
+// extractTimestamp extracts the best available timestamp from a scraped item,
+// in the time zone the item was taken in. Without a zone it is in UTC.
 func extractTimestamp(itemArr []interface{}) time.Time {
 	now := time.Now()
+	zone := time.UTC
+	if len(itemArr) > 4 {
+		if ms, ok := extractInt(itemArr[4]); ok {
+			zone = util.OffsetZone(ms)
+		}
+	}
 	if len(itemArr) > 2 {
 		if t, ok := extractInt(itemArr[2]); ok && isPre2000Millis(t) {
-			return time.UnixMilli(t)
+			return time.UnixMilli(t).In(zone)
 		}
 	}
 	var candidates []int64
@@ -776,7 +799,7 @@ func extractTimestamp(itemArr []interface{}) time.Time {
 		}
 	}
 
-	return time.UnixMilli(best)
+	return time.UnixMilli(best).In(zone)
 }
 
 // hasMotionPhotoXMP checks if data contains any motion photo XMP markers
@@ -933,9 +956,14 @@ func isVideoMagicBytes(data []byte) bool {
 	if len(data) < 12 {
 		return false
 	}
-	// MP4/MOV: ftyp box at offset 4
-	if string(data[4:8]) == "ftyp" {
+	// MP4/MOV: ftyp box at offset 4. The video of an iPhone Live Photo can come
+	// without one and start with another QuickTime atom.
+	switch string(data[4:8]) {
+	case "ftyp":
 		return true
+	case "wide", "mdat", "moov", "free", "skip", "pnot":
+		size := binary.BigEndian.Uint32(data[:4])
+		return size == 1 || size >= 8 // 1: the size follows as 64 bits
 	}
 	// WebM/Matroska: EBML header
 	if data[0] == 0x1A && data[1] == 0x45 && data[2] == 0xDF && data[3] == 0xA3 {
@@ -1114,7 +1142,7 @@ func downloadVideoItem(ctx context.Context, client *Client, p Photo) (ItemMedia,
 // downloadImageItem fetches a photo item and detects sidecar live photo
 // video, preserving live-photo pairing behaviour for photos.
 func downloadImageItem(ctx context.Context, client *Client, p Photo) (ItemMedia, error) {
-	dl, err := downloadMedia(ctx, client, p.URL)
+	dl, err := downloadMedia(ctx, client, p.URL, p.IsPhoto)
 	if err != nil {
 		return ItemMedia{}, err
 	}
@@ -1148,11 +1176,14 @@ type mediaDownload struct {
 // It always tries =d first so motion photos are fetched as their JPEG container
 // (e.g. *.MP.jpg) instead of the short motion-video stream from =dv.
 func DownloadMedia(ctx context.Context, client *Client, baseUrl string) ([]byte, string, bool, bool, error) {
-	dl, err := downloadMedia(ctx, client, baseUrl)
+	dl, err := downloadMedia(ctx, client, baseUrl, false)
 	return dl.data, dl.ext, dl.isVideo, dl.isLive, err
 }
 
-func downloadMedia(ctx context.Context, client *Client, baseUrl string) (mediaDownload, error) {
+// isPhoto is set when the album says the item is a photo. Its =dv video is then
+// the motion part, also when Google has removed Apple's markers from it. Taking
+// it for a standalone video imported the clip and lost the photo.
+func downloadMedia(ctx context.Context, client *Client, baseUrl string, isPhoto bool) (mediaDownload, error) {
 	// Always fetch =d first. For motion photos this is the image container file.
 	resp, err := client.Get(ctx, baseUrl+"=d")
 	if err != nil {
@@ -1224,7 +1255,7 @@ func downloadMedia(ctx context.Context, client *Client, baseUrl string) (mediaDo
 	if !hasMotionPhotoXMP(data) {
 		sidecarData, sidecarExt, err := DownloadMotionVideoSidecar(ctx, client, baseUrl)
 		if err == nil {
-			if isLikelyLivePhotoSidecar(sidecarData) {
+			if (isPhoto && isImageMagicBytes(data)) || isLikelyLivePhotoSidecar(sidecarData) {
 				return mediaDownload{data: data, ext: imageExtension(ct, data), isLive: true, sidecar: sidecarData, sidecarExt: sidecarExt}, nil
 			}
 			return mediaDownload{data: sidecarData, ext: sidecarExt, isVideo: true}, nil
