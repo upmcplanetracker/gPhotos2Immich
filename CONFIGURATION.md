@@ -209,7 +209,7 @@ Settings in the Web UI save automatically as you change them. The top bar shows 
 
 Most videos hold their time in UTC only, so Immich shows them hours off, and evening ones on the next day. For new imports, the time zone Google has is added in Immich once it has read the file. That happens only if Immich shows the file at exactly its UTC time. A time zone in the file and dates changed in Immich stay as they are.
 
-Items imported before v1.2.0 can still be off. The log says how many a sync found (`Some items imported earlier are shown some hours off in Immich`). With `repairTimes`, each sync corrects those in the albums it runs, by the same rule. Leave it on or turn it off afterwards; an item is only corrected once. It covers:
+Items imported before v1.1.9 can still be off. The log says how many a sync found (`Some items imported earlier are shown some hours off in Immich`). With `repairTimes`, each sync corrects those in the albums it runs, by the same rule. Leave it on or turn it off afterwards; an item is only corrected once. It covers:
 
 - every item of the synced albums that this app uploaded, also those you have since removed from the Immich album
 - private albums on a schedule, for items that are still in the Immich album. The log doesn't count these while the setting is off.
