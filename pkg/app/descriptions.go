@@ -21,6 +21,9 @@ type pendingDescription struct {
 	Description     string `json:"description"`
 	WaitForMetadata bool   `json:"waitForMetadata,omitempty"`
 	Force           bool   `json:"force,omitempty"`
+	// TakenAt is the capture time with its UTC offset, for files that don't say
+	// which time zone they are from. Empty when there is nothing to correct.
+	TakenAt string `json:"takenAt,omitempty"`
 }
 
 // pendingDescriptions is the persisted queue of description updates. Without

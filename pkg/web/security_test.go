@@ -158,3 +158,22 @@ func TestListenAddr(t *testing.T) {
 		}
 	}
 }
+
+// GET /api/sync exists for Home Assistant. It starts a sync, so a page on
+// another site must not be able to call it.
+func TestSyncIsNotStartedByAnotherSite(t *testing.T) {
+	for site, want := range map[string]int{"": http.StatusOK, "none": http.StatusOK, "same-origin": http.StatusOK, "cross-site": http.StatusForbidden} {
+		started := make(chan struct{}, 1)
+		server := NewServer("unused")
+		server.OnSyncTrigger = func() { started <- struct{}{} }
+		r := httptest.NewRequest(http.MethodGet, "http://example.com/sync_now", nil)
+		if site != "" {
+			r.Header.Set("Sec-Fetch-Site", site)
+		}
+		w := httptest.NewRecorder()
+		server.handleSync(w, r)
+		if w.Code != want {
+			t.Errorf("site %q: status %d, want %d", site, w.Code, want)
+		}
+	}
+}

@@ -170,7 +170,7 @@ func TestEveryVersionGivesTheSame(t *testing.T) {
 				if err != nil || index.Truncated || !index.IDs["1"] || !index.IDs["2"] || !index.IDs["3"] {
 					t.Errorf("index = %+v, err = %v", index, err)
 				}
-				if err := c.UpdateAssetDescription(context.Background(), "1", "text"); err != nil {
+				if err := c.UpdateAsset(context.Background(), "1", "text", ""); err != nil {
 					t.Error(err)
 				}
 				if err := c.LinkLivePhotoToAsset(context.Background(), "1", "2"); err != nil {
@@ -220,7 +220,7 @@ func TestRefusedMethodIsRemembered(t *testing.T) {
 		}
 	})
 	for range 2 {
-		if err := c.UpdateAssetDescription(context.Background(), "1", "text"); err != nil {
+		if err := c.UpdateAsset(context.Background(), "1", "text", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -238,7 +238,7 @@ func TestMissingPermissionIsNotTriedAgain(t *testing.T) {
 		requests++
 		http.Error(w, `{"message":"Missing required permission: asset.update"}`, http.StatusForbidden)
 	})
-	if err := c.UpdateAssetDescription(context.Background(), "1", "text"); err == nil || requests != 1 {
+	if err := c.UpdateAsset(context.Background(), "1", "text", ""); err == nil || requests != 1 {
 		t.Fatalf("err = %v, requests = %d", err, requests)
 	}
 }
@@ -253,7 +253,7 @@ func TestVersionIsReadOncePerServer(t *testing.T) {
 			}
 		})
 		for range 3 {
-			_ = NewClient(c.APIURL, "other-key", 1).UpdateAssetDescription(context.Background(), "1", "text")
+			_ = NewClient(c.APIURL, "other-key", 1).UpdateAsset(context.Background(), "1", "text", "")
 		}
 		if reads.Load() != 1 {
 			t.Errorf("version %q was read %d times", version, reads.Load())

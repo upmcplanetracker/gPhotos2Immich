@@ -36,12 +36,18 @@ func (l immichAlbumLister) Albums(ctx context.Context) ([]syncback.Club, error) 
 	if err != nil {
 		return nil, err
 	}
+	me, _, err := l.client.GetUser(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]syncback.Club, 0, len(albums))
 	for _, album := range albums {
+		owner := album.Owner()
 		out = append(out, syncback.Club{
-			ID:    album.Id,
-			Name:  album.AlbumName,
-			Items: len(album.Assets),
+			ID:      album.Id,
+			Name:    album.AlbumName,
+			Items:   max(album.AssetCount, len(album.Assets)),
+			Foreign: owner != "" && owner != me,
 		})
 	}
 	return out, nil

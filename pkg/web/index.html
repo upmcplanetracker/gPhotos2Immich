@@ -3032,7 +3032,7 @@
         function findExactImmichAlbum(title) {
             const wanted = normalizeAlbumTitle(title);
             if (!wanted) return null;
-            return (state.immichAlbums || []).find(album => normalizeAlbumTitle(album.name) === wanted) || null;
+            return (state.immichAlbums || []).find(album => !album.foreign && normalizeAlbumTitle(album.name) === wanted) || null;
         }
 
         // Rank the other albums by shared words, with a bonus when one name
@@ -3044,7 +3044,7 @@
             const scored = [];
             for (const album of (state.immichAlbums || [])) {
                 const name = normalizeAlbumTitle(album.name);
-                if (!name || name === wanted) continue;
+                if (!name || (name === wanted && !album.foreign)) continue;
                 const words = new Set(name.split(' ').filter(Boolean));
                 let shared = 0;
                 wantedWords.forEach(word => { if (words.has(word)) shared += 1; });

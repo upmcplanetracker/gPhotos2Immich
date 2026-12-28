@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"warreth.dev/gphotos2immich/pkg/config"
 	"warreth.dev/gphotos2immich/pkg/gphotosweb"
@@ -55,8 +56,8 @@ func (a *App) processPrivateAlbum(ctx context.Context, ac config.GooglePhotosCon
 		State:       importState{SyncState: a.State, pending: a.pending},
 		Logger:      logger,
 		StagingRoot: filepath.Join(dataDir, "private-staging"),
-		OnUploaded: func(assetID, description string, duplicate bool) {
-			a.queueUploadDescription(ac.ImmichAccountID, assetID, description, duplicate)
+		OnUploaded: func(assetID, description string, takenAt time.Time, duplicate bool) {
+			a.queueUploadDescription(ac.ImmichAccountID, assetID, description, takenAt, duplicate)
 		},
 	}
 	return runPrivateImport(ctx, service, privateimport.Request{

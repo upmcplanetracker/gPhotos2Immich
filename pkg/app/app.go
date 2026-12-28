@@ -85,6 +85,8 @@ type descriptionUpdate struct {
 	// account is the album's immichAccountId ("" = primary). It selects the
 	// client that owns the asset, also after a restart.
 	account string
+	// takenAt is pendingDescription.TakenAt.
+	takenAt string
 	// since is when a worker first found the metadata not extracted yet.
 	since time.Time
 	// extracted is set when there is nothing to wait for any more.
@@ -98,6 +100,7 @@ func (u descriptionUpdate) record() pendingDescription {
 		Description:     u.description,
 		WaitForMetadata: u.waitForMetadata,
 		Force:           u.force,
+		TakenAt:         u.takenAt,
 	}
 }
 
@@ -170,8 +173,8 @@ func New(cfg *config.Config) (*App, error) {
 		State:       importState{SyncState: syncState, pending: pending},
 		Logger:      logger,
 		StagingRoot: filepath.Join(dataDir, "private-staging"),
-		OnUploaded: func(assetID, description string, duplicate bool) {
-			application.queueUploadDescription("", assetID, description, duplicate)
+		OnUploaded: func(assetID, description string, takenAt time.Time, duplicate bool) {
+			application.queueUploadDescription("", assetID, description, takenAt, duplicate)
 		},
 	})
 	return application, nil
@@ -417,6 +420,7 @@ func (a *App) enqueueDescriptions(items []pendingDescription) {
 			waitForMetadata: item.WaitForMetadata,
 			force:           item.Force,
 			account:         item.Account,
+			takenAt:         item.TakenAt,
 		}
 		select {
 		case a.descriptionCh <- update:
@@ -534,18 +538,27 @@ func (a *App) applyDescriptionUpdate(ctx context.Context, update descriptionUpda
 		}
 	}
 
-	if !update.force {
+	takenAt := ""
+	if !update.force || update.takenAt != "" {
 		asset, err := client.GetAsset(ctx, update.assetID)
 		if err == nil {
 			current := asset.ExifInfo.Description
-			if current != "" && current != update.description && !strings.Contains(current, "Source Album:") {
+			if !update.force && current != "" && current != update.description && !strings.Contains(current, "Source Album:") {
 				a.Logger.Debug("Leaving user-edited description untouched", "asset_id", update.assetID)
 				return true
+			}
+			if asset.HasMetadata && update.takenAt != "" && tookUTCForLocal(asset, update.takenAt) {
+				takenAt = update.takenAt
 			}
 		}
 	}
 
-	if err := client.UpdateAssetDescription(ctx, update.assetID, update.description); err != nil {
+	err := client.UpdateAsset(ctx, update.assetID, update.description, takenAt)
+	if err != nil && takenAt != "" && immich.IsRejected(err) && !immich.IsUnserved(err) {
+		// Don't lose the description over a date this Immich doesn't take.
+		err = client.UpdateAsset(ctx, update.assetID, update.description, "")
+	}
+	if err != nil {
 		if isPermissionError(err) {
 			a.Logger.Warn("Immich API key is missing the asset.update permission; descriptions and live-photo links cannot be updated",
 				"asset_id", update.assetID, "error", err)
@@ -617,23 +630,58 @@ func (a *App) recoverDescription(account, stateKey, assetID string, p googlephot
 		description:     buildDescription(p, albumTitle, albumURL),
 		waitForMetadata: true,
 		account:         account,
+		takenAt:         localTakenAt(p.TakenAt),
 	})
 }
 
-func (a *App) queueUploadDescription(account, assetID, description string, isDup bool) {
+func (a *App) queueUploadDescription(account, assetID, description string, takenAt time.Time, isDup bool) {
 	if description == "" || assetID == "" {
 		return
 	}
 	if cfg := a.Config(); isDup && (cfg == nil || !cfg.UpdateExistingMetadata) {
 		return
 	}
-	a.queueDescription(descriptionUpdate{
+	update := descriptionUpdate{
 		assetID:         assetID,
 		description:     description,
 		waitForMetadata: !isDup,
 		force:           !isDup,
 		account:         account,
-	})
+	}
+	if !isDup {
+		update.takenAt = localTakenAt(takenAt)
+	}
+	a.queueDescription(update)
+}
+
+// localTakenAt formats a capture time with its UTC offset for Immich. It returns
+// "" when Google gave no time zone, or UTC: Immich assumes that by itself.
+func localTakenAt(t time.Time) string {
+	if _, offset := t.Zone(); t.IsZero() || offset == 0 {
+		return ""
+	}
+	return t.Format(takenAtLayout)
+}
+
+const (
+	takenAtLayout = "2006-01-02T15:04:05-07:00"
+	// Cameras note the start or the end of a video, so the two times differ a bit.
+	sameTakenTime = 2 * time.Minute
+)
+
+// tookUTCForLocal reports whether Immich shows an asset at its UTC time because
+// the file doesn't name a time zone. Videos never do, unless they hold a
+// location. In New York a video of 8 pm was filed under the next day.
+//
+// Any other difference is left alone: the file's own date and zone, and a date
+// changed in Immich, go before what Google says.
+func tookUTCForLocal(asset *immich.Asset, takenAt string) bool {
+	want, err := time.Parse(takenAtLayout, takenAt)
+	if err != nil || !immich.IsUTC(asset.ExifInfo.TimeZone) {
+		return false
+	}
+	shown, err := time.Parse(time.RFC3339, asset.LocalDateTime)
+	return err == nil && shown.Sub(want.UTC()).Abs() <= sameTakenTime
 }
 
 func (a *App) maybeQueueDescription(account, assetID string, p googlephotos.Photo, albumTitle, albumURL string, globalAssets *immich.AssetIndex) {
@@ -1112,9 +1160,17 @@ func (a *App) resolveAlbumID(ctx context.Context, ac config.GooglePhotosConfig, 
 	}
 	wanted := strings.TrimSpace(albumTitle)
 	for _, album := range albums {
-		if strings.EqualFold(strings.TrimSpace(album.AlbumName), wanted) {
+		if !strings.EqualFold(strings.TrimSpace(album.AlbumName), wanted) {
+			continue
+		}
+		own, err := a.ownsAlbum(ctx, scope, album)
+		if err != nil {
+			return "", fmt.Errorf("could not check who owns the Immich album %q: %w", albumTitle, err)
+		}
+		if own {
 			return remember(album.Id), nil
 		}
+		logger.Info("Another user shares an album with this name; it is not used. To import into it, choose it for this album", "title", albumTitle)
 	}
 	logger.Info("Creating Immich album", "title", albumTitle)
 	newAlbum, err := scope.client.CreateAlbum(ctx, albumTitle)
@@ -1123,6 +1179,25 @@ func (a *App) resolveAlbumID(ctx context.Context, ac config.GooglePhotosConfig, 
 	}
 	cycle.rememberAlbum(scope, *newAlbum)
 	return remember(newAlbum.Id), nil
+}
+
+// ownsAlbum reports whether an album belongs to the user of the scope's key.
+// Finding another user's shared album by its name put the photos in there.
+func (a *App) ownsAlbum(ctx context.Context, scope accountScope, album immich.Album) (bool, error) {
+	owner := album.Owner()
+	if owner == "" {
+		return true, nil // older versions only list the user's own albums
+	}
+	if scope.namespace == "" {
+		a.cfgMu.RLock()
+		id := a.ImmichUserID
+		a.cfgMu.RUnlock()
+		if id != "" {
+			return owner == id, nil
+		}
+	}
+	id, _, err := scope.client.GetUser(ctx)
+	return owner == id, err
 }
 
 // albumBindingKey is the dedup-state key that holds the Immich album of a config
@@ -1706,7 +1781,7 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 				bytesUploaded += int64(len(videoData))
 			}
 			a.State.Set(stateKey, uploadedId)
-			a.queueUploadDescription(account, uploadedId, description, isDup)
+			a.queueUploadDescription(account, uploadedId, description, p.TakenAt, isDup)
 			if isDup {
 				logger.Debug("Motion photo deduplicated by Immich", "filename", filename, "id", uploadedId)
 				return uploadedId, false, bytesDownloaded, bytesUploaded, nil
@@ -1735,7 +1810,7 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 
 	bytesUploaded := int64(len(data)) + media.Size
 	a.State.Set(stateKey, uploadedId)
-	a.queueUploadDescription(account, uploadedId, description, isDup)
+	a.queueUploadDescription(account, uploadedId, description, p.TakenAt, isDup)
 
 	if isDup {
 		logger.Debug("Asset deduplicated by Immich", "filename", filename, "id", uploadedId)

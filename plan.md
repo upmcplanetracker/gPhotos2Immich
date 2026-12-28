@@ -206,3 +206,23 @@ Bugs found on the way:
 | V2 | Loss | Live Photo upload, motion video | Same 404 for the video: the still was uploaded alone for good. | Retried as a pair. |
 | V3 | Dup | `SearchAssets` | When the new search failed, the `deviceId` search was used. Immich 5 would ignore its fields: an incomplete index that looks complete, so photos are imported again. | Only used when Immich is older than 3.2. |
 | V4 | Leak | `ListAlbumAssets` | Immich 5 would ignore the flat `albumIds`: the whole library looks like the album and is uploaded to Google. | `filter`, without trashed assets. |
+
+---
+
+# Plan: fourth audit, against v1.14.8 of the original (Dec 28, 2026)
+
+The original released v1.14.6 to v1.14.8 after the fork split off. Each of its fixes was checked here first; its code was
+not merged. Uploader behavior was checked by running gotohp's own pairing code, Immich's in its source (4.0.0-rc.0).
+
+| ID | Kind | Where | Failure | Fix |
+|----|------|-------|---------|-----|
+| W1 | Loss | `downloadMedia` | A Live Photo whose video has no Apple markers counted as a video: the photo was never imported. | The album data says it is a photo; its video is the motion part. |
+| W2 | Wrong | Uploads to Immich | A file without a time zone (every video without a location) is shown at its UTC time. | Google's offset is written after extraction, only if Immich shows exactly the UTC time. |
+| W3 | Wrong | `resolveAlbumID` | Since version 3, `GET /albums` lists albums of other users too. One with the right name got the photos. | Name match only among the user's own. |
+| W4 | Dup | Upload to Google | gotohp can't pair the clip of an Android motion photo and sent it as its own item; its result could replace the photo's in the state and the album. | Unpairable clips aren't staged; a lone clip's result is ignored. |
+| W5 | Loss | Upload to Google | gotohp skips a Live Photo half without the other, so "still only" was never sent. | `--upload-incomplete-live-photos`. |
+| W6 | Forge | `logfmt.PrefixWriter` | An album name with a line break could fake a log line. (`slog` quotes them.) | One line per message. |
+| W7 | CSRF | `GET /api/sync` | Another website could start a sync. | Refused when the browser says so. |
+
+Not taken from the original: `--ignore-apple-metadata`, which pairs by file name. gotohp then skips every photo that has no
+clip, because it takes it for an incomplete pair.

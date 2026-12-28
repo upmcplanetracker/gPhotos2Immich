@@ -50,6 +50,9 @@ type Club struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Items int    `json:"items"`
+	// Foreign is set for an album that another user shares with this one. The UI
+	// offers it, but never picks it by itself.
+	Foreign bool `json:"foreign,omitempty"`
 }
 
 // AccountStatus is what the UI shows for the Google account.

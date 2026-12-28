@@ -138,6 +138,7 @@ type uploadGroup struct {
 	route  AccountRoute
 	assets map[string]bool
 	paths  map[string]string // staged path -> immich asset id
+	clips  map[string]bool   // staged paths that are the video of a Live Photo
 	staged int
 }
 
@@ -454,6 +455,20 @@ func (s *Service) uploadBatch(ctx context.Context, mapping AlbumMapping, batch [
 			path, err := s.stageLiveVideo(ctx, asset, group.dir, stagedName)
 			switch {
 			case err == nil:
+				pair, pairErr := gphotos.IsLivePair(stillPath, path)
+				if pairErr != nil {
+					_ = os.Remove(stillPath)
+					_ = os.Remove(path)
+					fail("Could not read the staged Live Photo", pairErr)
+					continue
+				}
+				if !pair {
+					// On its own it would become a second item in the album.
+					_ = os.Remove(path)
+					logger.Debug("Video can't be joined to its photo; uploading the photo without it",
+						"asset_id", asset.Id, "video_id", asset.LivePhotoVideoID)
+					break
+				}
 				videoPath = path
 			case ctx.Err() != nil:
 				return staged, ctx.Err()
@@ -475,6 +490,7 @@ func (s *Service) uploadBatch(ctx context.Context, mapping AlbumMapping, batch [
 		if videoPath != "" {
 			setModTime(videoPath, asset.FileCreatedAt)
 			group.paths[videoPath] = asset.Id
+			group.clips[videoPath] = true
 			group.staged++
 			staged++
 		}
@@ -765,7 +781,7 @@ func (s *Service) uploadGroup(ctx context.Context, mapping AlbumMapping, group *
 
 	toAdd := make(map[string]string) // immich asset id -> google media key
 	seen := make(map[string]bool)
-	for _, result := range results {
+	for _, result := range withoutLoneClips(results, group) {
 		assetID := assetIDFromPath(result.Path, group)
 		if assetID == "" {
 			for _, p := range result.Paths {
@@ -930,6 +946,7 @@ func stagingGroup(groups map[string]*uploadGroup, order *[]string, albumDir stri
 		route:  route,
 		assets: make(map[string]bool),
 		paths:  make(map[string]string),
+		clips:  make(map[string]bool),
 	}
 	groups[key] = group
 	*order = append(*order, key)
@@ -969,6 +986,20 @@ func (s *Service) reportUpload(uploaded, failed bool) {
 	if s.Progress != nil {
 		s.Progress.UploadItem(uploaded, failed)
 	}
+}
+
+// withoutLoneClips drops the result of a Live Photo's video that gotohp sent
+// separately after all. The asset is its photo: the clip's result, if it came
+// last, took its place in the state and in the album.
+func withoutLoneClips(results []gphotos.UploadResult, group *uploadGroup) []gphotos.UploadResult {
+	kept := make([]gphotos.UploadResult, 0, len(results))
+	for _, result := range results {
+		if len(result.Paths) <= 1 && group.clips[result.Path] {
+			continue
+		}
+		kept = append(kept, result)
+	}
+	return kept
 }
 
 // assetIDFromPath maps a gotohp result path back to its Immich asset. It

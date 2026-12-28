@@ -244,7 +244,9 @@ func (c *CLIClient) Upload(ctx context.Context, req UploadRequest) ([]UploadResu
 		args = append(args, "--saver")
 	}
 	if req.PairLivePhotos {
-		args = append(args, "--pair-live-photos")
+		// Without the second flag, a Live Photo whose video is missing is left
+		// out altogether instead of being sent as a photo.
+		args = append(args, "--pair-live-photos", "--upload-incomplete-live-photos")
 	}
 	if len(extraFormats) > 0 {
 		// Otherwise gotohp drops them. The staging folder only holds files
