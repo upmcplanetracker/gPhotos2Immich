@@ -91,6 +91,9 @@ type AlbumAsset struct {
 	// OwnerID is the Immich user that owns the asset. It decides which Google
 	// account an asset is uploaded with.
 	OwnerID string `json:"ownerId"`
+	// ShownAt is the time shown in the timeline if the asset's time zone is UTC
+	// or not set, else "".
+	ShownAt string `json:"-"`
 }
 
 // User is one Immich user.
@@ -161,7 +164,10 @@ type AssetIndex struct {
 	IDs          map[string]bool   // every asset ID in the index
 	Types        map[string]string // asset ID -> IMAGE or VIDEO
 	Descriptions map[string]string // asset ID -> current description (optional)
-	Count        int
+	// ShownAt holds the time shown in the timeline (Asset.LocalDateTime) of the
+	// assets whose time zone is UTC or not set.
+	ShownAt map[string]string
+	Count   int
 	// Truncated is set when the server stopped paginating before the end. A
 	// hit is still valid, but an asset that is not in the index may exist.
 	Truncated bool
@@ -176,6 +182,7 @@ func NewAssetIndex() *AssetIndex {
 		IDs:          make(map[string]bool),
 		Types:        make(map[string]string),
 		Descriptions: make(map[string]string),
+		ShownAt:      make(map[string]string),
 	}
 }
 
@@ -227,6 +234,14 @@ func (i *AssetIndex) Add(id, filename, assetType, deviceAssetID string) {
 			}
 		}
 	}
+}
+
+// HasType reports whether the index holds this asset as a video or as an image.
+func (i *AssetIndex) HasType(id string, isVideo bool) bool {
+	if i == nil || !i.IDs[id] {
+		return false
+	}
+	return (i.Types[id] == "VIDEO") == isVideo
 }
 
 // FindImage looks up an image by its normalized Google item name.
@@ -504,6 +519,7 @@ func (l *albumListing) add(items []assetSearchItem) int {
 			FileCreatedAt:    item.FileCreatedAt.Time,
 			Checksum:         item.Checksum,
 			OwnerID:          item.OwnerID,
+			ShownAt:          item.shownAt(),
 		})
 		added++
 	}
@@ -949,9 +965,19 @@ type assetSearchItem struct {
 	FileCreatedAt    lenientTime `json:"fileCreatedAt"`
 	Checksum         string      `json:"checksum"`
 	OwnerID          string      `json:"ownerId"`
+	LocalDateTime    string      `json:"localDateTime"`
 	ExifInfo         struct {
 		Description string `json:"description"`
+		TimeZone    string `json:"timeZone"`
 	} `json:"exifInfo"`
+}
+
+// shownAt returns AlbumAsset.ShownAt.
+func (i assetSearchItem) shownAt() string {
+	if !IsUTC(i.ExifInfo.TimeZone) {
+		return ""
+	}
+	return i.LocalDateTime
 }
 
 type assetSearchResponse struct {
@@ -1114,6 +1140,9 @@ func addSearchPage(index *AssetIndex, items []assetSearchItem) int {
 		}
 		index.Add(asset.Id, asset.OriginalFileName, asset.Type, asset.DeviceAssetId)
 		index.Descriptions[asset.Id] = asset.ExifInfo.Description
+		if shown := asset.shownAt(); shown != "" {
+			index.ShownAt[asset.Id] = shown
+		}
 		added++
 	}
 	return added
@@ -1245,6 +1274,43 @@ func (c *Client) UpdateAsset(ctx context.Context, assetID, description, takenAt 
 	if takenAt != "" {
 		update["dateTimeOriginal"] = takenAt
 	}
+	return c.sendUpdate(ctx, assetID, update)
+}
+
+// UpdateTakenAt changes only an asset's capture time (see UpdateAsset).
+func (c *Client) UpdateTakenAt(ctx context.Context, assetID, takenAt string) error {
+	return c.sendUpdate(ctx, assetID, map[string]string{"dateTimeOriginal": takenAt})
+}
+
+// FindFile returns the ID of this user's asset that holds the file with the given
+// SHA-1 (hex), or "" when there is none. An asset in the trash does not count.
+func (c *Client) FindFile(ctx context.Context, sha1 string) (string, error) {
+	payload, err := json.Marshal(map[string]any{
+		"assets": []map[string]string{{"id": "file", "checksum": sha1}},
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal upload check: %w", err)
+	}
+	body, err := c.request(ctx, http.MethodPost, "assets/bulk-upload-check", payload, "")
+	if err != nil {
+		return "", fmt.Errorf("failed to look up a file: %w", err)
+	}
+	var answer struct {
+		Results []struct {
+			AssetID   string `json:"assetId"`
+			IsTrashed bool   `json:"isTrashed"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return "", fmt.Errorf("failed to parse the upload check: %w", err)
+	}
+	if len(answer.Results) != 1 || answer.Results[0].IsTrashed {
+		return "", nil
+	}
+	return answer.Results[0].AssetID, nil
+}
+
+func (c *Client) sendUpdate(ctx context.Context, assetID string, update map[string]string) error {
 	payload, err := json.Marshal(update)
 	if err != nil {
 		return fmt.Errorf("failed to marshal asset update: %w", err)

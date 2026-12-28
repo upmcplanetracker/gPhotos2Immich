@@ -100,6 +100,8 @@ A failed check never stops the app. Everything that doesn't depend on the failed
   "skipVideos": false,
   "dedupMode": "safe",
   "updateExistingMetadata": false,
+  "repairTimes": false,
+  "reuseExistingFiles": false,
   "uiMode": "advanced",
   "accounts": [
     {
@@ -168,6 +170,8 @@ Settings in the Web UI save automatically as you change them. The top bar shows 
 | `skipVideos` | bool | `false` | Skip all video items entirely. Useful if you only want photos. |
 | `dedupMode` | string | `safe` | How the persistent dedup state is reconciled with Immich. See [Dedup modes](#dedup-modes). |
 | `updateExistingMetadata` | bool | `false` | Backfill the photographer/source-album description on assets that already exist in Immich. User-edited descriptions are left untouched. |
+| `repairTimes` | bool | `false` | Correct the time of items imported earlier that Immich shows some hours off. See [Time zones](#time-zones). |
+| `reuseExistingFiles` | bool | `false` | Use the original file if Immich already has it, instead of downloading the item. See [Originals already in Immich](#originals-already-in-immich). |
 | `uiMode` | string | `standard` | Interface mode: `simple`, `standard`, or `advanced`. It only changes which Web UI sections are shown. A config with `accounts` opens in `advanced` when `uiMode` is empty. |
 | `accounts` | array | `[]` | Immich user to Google account mappings. See [Accounts and routing](#accounts-and-routing). |
 | `albumDiscovery.enabled` | bool | `false` | Periodically add new Google Photos albums that have a share link. See [Album picker and auto-add](#album-picker-and-auto-add). |
@@ -203,7 +207,14 @@ Settings in the Web UI save automatically as you change them. The top bar shows 
 
 ### Time zones
 
-Most videos hold their time in UTC only, so Immich shows them hours off, and evening ones on the next day. For new imports, the time zone Google has is added in Immich once it has read the file. That happens only if Immich shows the file at exactly its UTC time. A time zone in the file and dates changed in Immich stay as they are. Items imported before v1.1.9 aren't changed.
+Most videos hold their time in UTC only, so Immich shows them hours off, and evening ones on the next day. For new imports, the time zone Google has is added in Immich once it has read the file. That happens only if Immich shows the file at exactly its UTC time. A time zone in the file and dates changed in Immich stay as they are.
+
+Items imported before v1.1.9 can still be off. The log says how many a sync found (`Some items imported earlier are shown some hours off in Immich`). With `repairTimes`, each sync corrects those in the albums it runs, by the same rule. Leave it on or turn it off afterwards; an item is only corrected once. It covers:
+
+- every item of the synced albums that this app uploaded, also those you have since removed from the Immich album
+- private albums on a schedule, for items that are still in the Immich album. The log doesn't count these while the setting is off.
+
+Albums no longer in the sync list, and private albums imported only by hand, aren't covered: add them once. The key needs `asset.update`.
 
 ## Data files and crash safety
 
@@ -245,6 +256,15 @@ The app keeps a persistent map of Google Photos item IDs to Immich asset IDs in 
 What about duplicates? Immich deduplicates uploaded bytes by SHA-1 checksum. When you delete a duplicate in Immich, `safe` mode does **not** bring it back. If the deleted asset was the app's copy and the original remains, the app treats the item as intentionally deleted and skips it. If you want the app to restore anything missing, use `repair`.
 
 If you compress originals with a tool such as [immich-compressor](https://github.com/Navilois/immich-compressor), the compressed asset gets a new Immich ID and a filename like `gp_<id>.cmp.jpg`. `safe` and `repair` both recognise that filename and adopt the new ID, so the original is not re-downloaded.
+
+### Originals already in Immich
+
+Google leaves the location out of photos it shares, so a photo from a shared album isn't the same file as the one your phone sent to Immich, and Immich keeps both. With `reuseExistingFiles`, the app first asks Immich for the original, using the checksum Google keeps of it. If your library has that file, it is added to the album and nothing is downloaded.
+
+- Only originals in the library that the album imports into are found, and not those in the trash.
+- The photo in Immich isn't changed. Only `updateExistingMetadata` adds a description, if it has none.
+- An edit made in Google Photos, such as a crop, may be missing, because Immich has the original. That is why it is off by default.
+- Items imported before you turn it on stay as they are.
 
 ## Album Options
 

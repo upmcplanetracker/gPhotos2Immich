@@ -59,6 +59,16 @@ func TestParsePhotoItemsSetsIsVideo(t *testing.T) {
 	}
 }
 
+// Google's hash of the original file, and items without one.
+func TestParsePhotoItemsReadsTheFileHash(t *testing.T) {
+	list := parseRawItems(t, `[["a",["u",1,1],1654019272000,"Q1vkRe74N3bKOqqanVPowdIGU9E"],["b",["u",1,1],1654019272000,null],["c",["u",1,1],1654019272000,"x"],["d",["u",1,1]]]`)
+	photos := parsePhotoItems(list, nil)
+	if len(photos) != 4 || photos[0].FileHash != "435be445eef83776ca3aaa9a9d53e8c1d20653d1" ||
+		photos[1].FileHash+photos[2].FileHash+photos[3].FileHash != "" {
+		t.Fatalf("photos = %+v", photos)
+	}
+}
+
 // The iPhone regression: a video item whose =dv stream carries Apple Live
 // Photo QuickTime metadata must still classify as a standalone video.
 // These iPhone clips keep their live-photo tags after being shared to a

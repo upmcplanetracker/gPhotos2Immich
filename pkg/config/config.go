@@ -218,6 +218,8 @@ type Config struct {
 	DataDir                string              `json:"dataDir"`                // Optional, directory for persistent state (default "./data")
 	DedupMode              string              `json:"dedupMode"`              // Optional: safe (default), repair, fast
 	UpdateExistingMetadata bool                `json:"updateExistingMetadata"` // Optional, backfill descriptions of existing assets
+	RepairTimes            bool                `json:"repairTimes"`            // Optional, correct the time of earlier imports shown in UTC
+	ReuseExistingFiles     bool                `json:"reuseExistingFiles"`     // Optional, use the original file when Immich has it
 	UIMode                 string              `json:"uiMode,omitempty"`       // Optional: simple, standard, advanced
 	Notifications          NotificationsConfig `json:"notifications"`
 	GoogleUpload           GoogleUploadConfig  `json:"googleUpload"`

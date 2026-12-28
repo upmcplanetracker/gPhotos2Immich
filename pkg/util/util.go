@@ -1,6 +1,8 @@
 package util
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,6 +24,17 @@ func IsVideoFilename(name string) bool {
 	default:
 		return false
 	}
+}
+
+// FileHash returns the SHA-1 that Google keeps of an item's original file, as hex.
+// Google writes it as base64 with the URL alphabet. Anything else gives "".
+func FileHash(key string) string {
+	const sha1Size = 20
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(key, "="))
+	if err != nil || len(raw) != sha1Size {
+		return ""
+	}
+	return hex.EncodeToString(raw)
 }
 
 // OffsetZone returns the time zone for the UTC offset Google keeps with each

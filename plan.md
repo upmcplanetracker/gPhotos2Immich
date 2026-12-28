@@ -226,3 +226,18 @@ not merged. Uploader behavior was checked by running gotohp's own pairing code, 
 
 Not taken from the original: `--ignore-apple-metadata`, which pairs by file name. gotohp then skips every photo that has no
 clip, because it takes it for an incomplete pair.
+
+---
+
+# Plan: v1.2.0, two features of the original (Dec 28, 2026)
+
+- **Repair times** (`repairTimes`). W2 only helps new imports. The asset lists read by every sync already hold the shown
+  time and the time zone, so items at their UTC time are found without a request each. They are read again before the
+  write, in case the date was changed in Immich meanwhile. Off by default; the log says how many need it.
+- **Reuse originals** (`reuseExistingFiles`). Google's album data has the SHA-1 of the uploaded file (4th field). Immich
+  is asked for it (`assets/bulk-upload-check`) before the download. Off by default: whether the hash changes when a photo
+  is edited in Google Photos is not known, and an edit would be lost silently.
+
+| ID | Kind | Where | Failure | Fix |
+|----|------|-------|---------|-----|
+| X1 | Waste | `processItem`, `dedupMode=repair` | A photo Immich had under its own name isn't in the index of `gp_` files, so it counted as deleted and was downloaded again by every sync. | An asset that is in the album is there. |

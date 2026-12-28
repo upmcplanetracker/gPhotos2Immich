@@ -13,3 +13,16 @@ func TestOffsetZone(t *testing.T) {
 		}
 	}
 }
+
+func TestFileHash(t *testing.T) {
+	for key, want := range map[string]string{
+		"Q1vkRe74N3bKOqqanVPowdIGU9E":  "435be445eef83776ca3aaa9a9d53e8c1d20653d1",
+		"Q1vkRe74N3bKOqqanVPowdIGU9E=": "435be445eef83776ca3aaa9a9d53e8c1d20653d1",
+		"__________________________8":  "ffffffffffffffffffffffffffffffffffffffff",
+		"":                             "", "abc": "", "AF1QipN-something-that-is-longer-than-a-hash": "", "not base64!": "",
+	} {
+		if got := FileHash(key); got != want {
+			t.Errorf("%q: %q, want %q", key, got, want)
+		}
+	}
+}

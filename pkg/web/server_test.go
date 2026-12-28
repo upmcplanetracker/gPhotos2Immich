@@ -31,6 +31,8 @@ func TestSaveConfig(t *testing.T) {
 		"dataDir": "/tmp/g2i-data",
 		"dedupMode": "repair",
 		"updateExistingMetadata": true,
+		"repairTimes": true,
+		"reuseExistingFiles": true,
 		"googlePhotos": []
 	}`)
 
@@ -58,6 +60,8 @@ func TestSaveConfig(t *testing.T) {
 		`"dataDir": "/tmp/g2i-data"`,
 		`"dedupMode": "repair"`,
 		`"updateExistingMetadata": true`,
+		`"repairTimes": true`,
+		`"reuseExistingFiles": true`,
 	} {
 		if !strings.Contains(saved, want) {
 			t.Fatalf("saved content missing %s: %s", want, saved)

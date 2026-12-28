@@ -59,6 +59,15 @@ func (a *App) processPrivateAlbum(ctx context.Context, ac config.GooglePhotosCon
 		OnUploaded: func(assetID, description string, takenAt time.Time, duplicate bool) {
 			a.queueUploadDescription(ac.ImmichAccountID, assetID, description, takenAt, duplicate)
 		},
+		FindFile: func(ctx context.Context, hash string) string {
+			return a.existingFile(ctx, logger, scope.client, hash)
+		},
+	}
+	if cfg.RepairTimes {
+		inAlbum := a.prefetchAlbumAssets(ctx, albumID, logger, scope.client)
+		service.OnKnown = func(assetID string, takenAt time.Time) {
+			a.repairTime(ctx, logger, scope.client, ac.ImmichAccountID, assetID, takenAt, inAlbum)
+		}
 	}
 	return runPrivateImport(ctx, service, privateimport.Request{
 		AlbumKey:        ac.GoogleAlbumKey,

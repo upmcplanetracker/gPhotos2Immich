@@ -56,6 +56,10 @@ type Photo struct {
 	// neither set, only the downloaded bytes can tell.
 	IsPhoto bool
 	TakenAt time.Time
+	// FileHash is the SHA-1 (hex) of the file as it was uploaded to Google, or
+	// "" when the album data has none. A download can differ from that file:
+	// Google leaves the location out of shared photos.
+	FileHash string
 	// Description is reserved for a per-item caption. Google's shared-album
 	// page does not expose captions inline, so this is normally empty.
 	Description  string
@@ -485,6 +489,11 @@ func parsePhotoItems(list []interface{}, contributors map[string]string) []Photo
 		}
 
 		timestamp := extractTimestamp(itemArr)
+		hash := ""
+		if len(itemArr) > 3 {
+			key, _ := itemArr[3].(string)
+			hash = util.FileHash(key)
+		}
 		isVideo, described := itemMediaType(itemArr)
 
 		photographer := contributors[itemContributorID(itemArr)]
@@ -505,6 +514,7 @@ func parsePhotoItems(list []interface{}, contributors map[string]string) []Photo
 				IsVideo:      isVideo,
 				IsPhoto:      described && !isVideo,
 				TakenAt:      timestamp,
+				FileHash:     hash,
 				Photographer: photographer,
 			})
 		}

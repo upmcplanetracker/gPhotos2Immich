@@ -73,6 +73,8 @@ type MediaItem struct {
 	TakenAt     time.Time `json:"takenAt"`
 	IsVideo     bool      `json:"isVideo"`
 	IsLivePhoto bool      `json:"isLivePhoto"`
+	// FileHash is the SHA-1 (hex) of the original file, or "" when unknown.
+	FileHash string `json:"-"`
 }
 
 // MediaInfo is the metadata needed to download one item.
@@ -541,7 +543,7 @@ func parseMediaItem(raw json.RawMessage) (MediaItem, bool) {
 	if key == "" {
 		return MediaItem{}, false
 	}
-	item := MediaItem{Key: key}
+	item := MediaItem{Key: key, FileHash: util.FileHash(rawString(fields, 3))}
 	if len(fields) > 1 {
 		var thumb []json.RawMessage
 		if err := json.Unmarshal(fields[1], &thumb); err == nil && len(thumb) > 0 {

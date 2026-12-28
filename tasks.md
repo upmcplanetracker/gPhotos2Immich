@@ -72,3 +72,13 @@
 
 - [ ] W2: import a new evening video and check its day in Immich.
 - [ ] W4: upload one Pixel motion photo and check that Google shows a single item.
+
+# Tasks: v1.2.0 (see plan.md)
+
+- [x] `repairTimes`, `reuseExistingFiles` and X1 with tests; settings in the Web UI
+- [x] Docs: CHANGELOG.md, CONFIGURATION.md, comparison in docs/SETUP.md
+
+### Not verifiable here
+
+- [ ] `repairTimes`: note one evening video that shows the next day, turn it on, sync, check the video.
+- [ ] `reuseExistingFiles`: one photo from the phone that is also in a synced album; then the same with an edited photo.

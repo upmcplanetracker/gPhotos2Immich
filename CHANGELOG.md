@@ -2,6 +2,19 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/gPhotos2Immich/releases).
 
+## v1.2.0
+
+No breaking changes. Photos and videos already imported or uploaded are only changed if you turn on `repairTimes`.
+
+**New, both off by default** (Web UI: **Deduplication → Existing photos**)
+
+- **Repair times** (`repairTimes`): corrects videos and photos imported before v1.1.9 that Immich shows some hours off. The log says how many need it. See [Time zones](CONFIGURATION.md#time-zones).
+- **Use originals already in Immich** (`reuseExistingFiles`): if the original file is in Immich, for example from a phone backup, it goes into the album and no second copy is downloaded. See [Originals already in Immich](CONFIGURATION.md#originals-already-in-immich).
+
+**Fixed**
+
+- With `dedupMode` `repair`, photos that Immich already had under their own name were downloaded again by every sync.
+
 ## v1.1.9
 
 No breaking changes. Photos and videos already imported or uploaded are not changed.

@@ -120,6 +120,17 @@ func (p *pendingDescriptions) add(item pendingDescription) {
 	p.dirty = true
 }
 
+// has reports whether an update for this asset is queued.
+func (p *pendingDescriptions) has(account, assetID string) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.items[pendingKey(account, assetID)]
+	return ok
+}
+
 // done removes an update once it was applied or can never be applied. An
 // update that was replaced by a newer one meanwhile is kept.
 func (p *pendingDescriptions) done(item pendingDescription) {

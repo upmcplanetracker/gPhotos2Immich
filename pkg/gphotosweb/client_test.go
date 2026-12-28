@@ -252,7 +252,7 @@ func TestListAlbumItems(t *testing.T) {
 		fmt.Fprint(w, rpcBody("snAcKc", []any{
 			nil,
 			[]any{
-				[]any{"media-1", []any{"https://thumb/1"}, int64(1700000000000), nil, nil, nil, nil, nil, nil, map[string]any{"76647426": []any{1000}}},
+				[]any{"media-1", []any{"https://thumb/1"}, int64(1700000000000), "Q1vkRe74N3bKOqqanVPowdIGU9E", nil, nil, nil, nil, nil, map[string]any{"76647426": []any{1000}}},
 				[]any{"media-2", []any{"https://thumb/2"}, int64(1700000001000), nil, nil, nil, nil, nil, nil, map[string]any{"146008172": []any{}}},
 				[]any{"media-2", []any{"https://thumb/2"}, int64(1700000001000), nil, nil, nil, nil, nil, nil, map[string]any{}},
 			},
@@ -270,6 +270,9 @@ func TestListAlbumItems(t *testing.T) {
 	}
 	if !items[0].IsVideo || items[0].ThumbURL != "https://thumb/1" {
 		t.Fatalf("video item = %#v", items[0])
+	}
+	if items[0].FileHash != "435be445eef83776ca3aaa9a9d53e8c1d20653d1" || items[1].FileHash != "" {
+		t.Fatalf("hashes = %q, %q", items[0].FileHash, items[1].FileHash)
 	}
 	if !items[1].IsLivePhoto || items[1].IsVideo {
 		t.Fatalf("live item = %#v", items[1])
