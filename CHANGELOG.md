@@ -2,6 +2,14 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/gPhotos2Immich/releases).
 
+## v1.2.3
+
+No breaking changes. Only the Podman Quadlet file changed.
+
+**Fixed**
+
+- Uncommenting `WEBUI_LOGIN_MAX_FAILURES` in `podman/gphotos2immich.container` kept the container from starting (`invalid variable: "="`), because Quadlet read the comment behind the value as more variables. Comments have lines of their own now. If you copied the file before, take out what follows a value on the same line.
+
 ## v1.2.2
 
 No breaking changes, and the app works as before.

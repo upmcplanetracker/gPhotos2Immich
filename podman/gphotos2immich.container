@@ -32,15 +32,22 @@ Tmpfs=/tmp:size=16m
 # Publish on localhost only; put a reverse proxy in front for remote access.
 PublishPort=127.0.0.1:8080:8080
 
+# Keep comments on lines of their own: Podman takes one after a value as more variables.
 Environment=TZ=UTC
 Environment=PORT=8080
-# Environment=LISTEN_ADDR=0.0.0.0           # inside the container; restrict with PublishPort above
+# Inside the container; restrict with PublishPort above
+# Environment=LISTEN_ADDR=0.0.0.0
 # Environment=WEBUI_USER=admin
-# Environment=WEBUI_LOGIN_MAX_FAILURES=5     # wrong logins before an IP is locked out; 0 = log only
-# Environment=WEBUI_LOGIN_LOCKOUT=15m        # first lockout; repeats double, up to 24h
-# Environment=WEBUI_TRUSTED_PROXIES=         # reverse proxy IPs/CIDRs, e.g. 10.89.0.0/16
-# Environment=DISABLE_WEBUI=false            # true/false, 1/0, yes/no; anything else stops startup
-# Environment=GOOGLE_EXTRA_FORMATS=jxl       # also send these types to Google Photos (CONFIGURATION.md, "File types")
+# Wrong logins before an IP is locked out; 0 = log only
+# Environment=WEBUI_LOGIN_MAX_FAILURES=5
+# First lockout; repeats double, up to 24h
+# Environment=WEBUI_LOGIN_LOCKOUT=15m
+# Reverse proxy IPs/CIDRs, e.g. 10.89.0.0/16
+# Environment=WEBUI_TRUSTED_PROXIES=
+# true/false, 1/0, yes/no; anything else stops startup
+# Environment=DISABLE_WEBUI=false
+# Also send these types to Google Photos (CONFIGURATION.md, "File types")
+# Environment=GOOGLE_EXTRA_FORMATS=jxl
 # Environment=LOG_SECRETS=show
 
 # Web UI password from a Podman secret (required). Create it once with:

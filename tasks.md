@@ -86,4 +86,8 @@
 # Tasks: v1.2.2
 
 - [x] Docs against code: `dataDir`, `/api/test-connection`; made-up names in the examples
-- [ ] Tag v1.2.2 after merge (owner)
+
+# Tasks: v1.2.3
+
+- [x] Quadlet: comments behind values broke the start
+- [ ] Tag v1.2.3 after merge (owner); v1.2.2 was never tagged
