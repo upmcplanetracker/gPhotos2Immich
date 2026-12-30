@@ -4,7 +4,7 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 
 ## Changes from original repo
 
-Compared on **December 28, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `4497650` (December 27, 2026, v1.14.8). The fork's version is **v1.2.0**; the two number their versions separately. This fork started from v1.14.5 (`71a31bd`) in December 2026 and doesn't merge from the original.
+Compared on **December 28, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `4497650` (December 27, 2026, v1.14.8). The fork's version is **v1.2.1**; the two number their versions separately. This fork started from v1.14.5 (`71a31bd`) in December 2026 and doesn't merge from the original.
 
 **Only in the original:** downloads that go to disk when memory runs short (here only videos do), and a few Web UI additions. The fixes of v1.14.6 to v1.14.8 were already here or are in v1.1.9.
 
