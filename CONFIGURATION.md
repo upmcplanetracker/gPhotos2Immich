@@ -109,7 +109,7 @@ A failed check never stops the app. Everything that doesn't depend on the failed
       "name": "Lotte",
       "immichUserId": "immich-user-uuid",
       "immichApiKey": "immich-api-key-for-lotte",
-      "googleEmail": "lotte@gmail.com",
+      "googleEmail": "lotte@example.com",
       "webCookiesFile": "./data/lotte-cookies.txt"
     }
   ],
@@ -172,6 +172,7 @@ Settings in the Web UI save automatically as you change them. The top bar shows 
 | `updateExistingMetadata` | bool | `false` | Backfill the photographer/source-album description on assets that already exist in Immich. User-edited descriptions are left untouched. |
 | `repairTimes` | bool | `false` | Correct the time of items imported earlier that Immich shows some hours off. See [Time zones](#time-zones). |
 | `reuseExistingFiles` | bool | `false` | Use the original file if Immich already has it, instead of downloading the item. See [Originals already in Immich](#originals-already-in-immich). |
+| `dataDir` | string | `./data` | Folder of the state files and staging folders (see [Data files and crash safety](#data-files-and-crash-safety)). `config.json.pending`, the Google credential and the cookies stay in `./data` unless their own paths are changed. In the container `./data` is `/app/data`; mounting another folder there moves everything and is simpler. |
 | `uiMode` | string | `standard` | Interface mode: `simple`, `standard`, or `advanced`. It only changes which Web UI sections are shown. A config with `accounts` opens in `advanced` when `uiMode` is empty. |
 | `accounts` | array | `[]` | Immich user to Google account mappings. See [Accounts and routing](#accounts-and-routing). |
 | `albumDiscovery.enabled` | bool | `false` | Periodically add new Google Photos albums that have a share link. See [Album picker and auto-add](#album-picker-and-auto-add). |
@@ -448,6 +449,7 @@ When the Web UI is enabled, the embedded server provides the following endpoints
 | `/api/immich/users` | `GET` | List Immich users for the account wizard dropdown. |
 | `/api/accounts` | `GET` / `POST` / `DELETE` | Read accounts plus the two defaults; save one account; or delete one by `?id=<id>` or `{"id":"..."}`. |
 | `/api/accounts/reset` | `POST` | Remove all accounts, credentials, notification target, ntfy token, and Immich album IDs while keeping album URLs and intervals. |
+| `/api/test-connection` | `POST` | Check an Immich URL and key without saving them. Body `{"apiURL","apiKey"}`; `__stored__` as key tests the stored one, of the account in `accountId` or of the default import account. |
 | `/api/setup/account` | `POST` | Create the first account when the app is not running yet, for example after a reset. Body `{"apiURL","name","immichApiKey"}`. |
 | `/api/primary-profile` | `POST` | Legacy compatibility endpoint. Prefer `/api/accounts`. |
 | `/api/notifications/test` | `POST` | Send one test notification through `immich` (default) or `ntfy`, using `{"channel":"ntfy"}`. |

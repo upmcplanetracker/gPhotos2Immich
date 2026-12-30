@@ -4,7 +4,9 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 
 ## Changes from original repo
 
-Compared on **December 28, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `4497650` (December 27, 2026, v1.14.8). The fork's version is **v1.2.1**; the two number their versions separately. This fork started from v1.14.5 (`71a31bd`) in December 2026 and doesn't merge from the original.
+Compared on **December 30, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `4497650` (December 27, 2026, v1.14.8). The fork's version is **v1.2.2**; the two number their versions separately. This fork started from v1.14.5 (`71a31bd`) in December 2026 and doesn't merge from the original.
+
+Both are licensed under AGPL-3.0, which requires a fork to keep the same license. The Web UI links to this fork's source code in its footer, because the AGPL requires a modified version to offer it to its users. If you change the code yourself, point that link in `pkg/web/index.html` at your own copy.
 
 **Only in the original:** downloads that go to disk when memory runs short (here only videos do), and a few Web UI additions. The fixes of v1.14.6 to v1.14.8 were already here or are in v1.1.9.
 
@@ -14,8 +16,6 @@ Compared on **December 28, 2026** with [warreth/gPhotos2Immich](https://github.c
 - **Photos already in Immich.** Both can recognize the original by its checksum before downloading. The original always does, but only for files it knows from the album or its own imports. Here it is a setting (`reuseExistingFiles`, off by default because edits made in Google Photos may be missing), and the whole library is checked.
 
 **Only in this fork:**
-
-Both are licensed under AGPL-3.0, which requires a fork to keep the same license. The Web UI links to this fork's source code in its footer, because the AGPL requires a modified version to offer it to its users. If you change the code yourself, point that link in `pkg/web/index.html` at your own copy.
 
 - **Album picker.** Choose albums from your Google account (owned and shared) instead of pasting share links. Albums without a share link sync on a schedule as *private albums* through the account's browser session, and originals are downloaded. The original can import a private album by hand, but not on a schedule.
 - **Auto-add new albums (optional).** Watches a Google account and adds new albums that have a share link to the sync list. The first scan records a baseline, and removed albums stay removed.
@@ -146,9 +146,9 @@ Logs go to the container output (`podman logs -f <container>` or `journalctl --u
 Every line starts with the date, time and UTC offset of the container's time zone (set `TZ`, for example `TZ=America/New_York`). Album lines name the Immich account that imports the album, and each sync cycle ends with totals per account:
 
 ```
-time=2026-12-02T11:40:45-05:00 msg="Syncing Google Photos Album" account="Eric Rickin" album_ref=5de6eafe
-time=2026-12-02T11:41:02-05:00 msg="Sync finished" account="Eric Rickin" album_ref=5de6eafe added=33 skipped=403 failed=0 total=436
-time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Eric Rickin" albums=2 albums_failed=0 added=35 skipped=413 failed=0
+time=2026-12-02T11:40:45-05:00 msg="Syncing Google Photos Album" account="Jane Miller" album_ref=5de6eafe
+time=2026-12-02T11:41:02-05:00 msg="Sync finished" account="Jane Miller" album_ref=5de6eafe added=33 skipped=403 failed=0 total=436
+time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Jane Miller" albums=2 albums_failed=0 added=35 skipped=413 failed=0
 time=2026-12-02T11:41:30-05:00 msg="Sync totals" account="Maria Miller" albums=1 albums_failed=0 added=5 skipped=120 failed=0
 time=2026-12-02T11:41:30-05:00 msg="Sync cycle finished" accounts=2 albums=3 albums_failed=0 added=40 skipped=533 failed=0
 ```

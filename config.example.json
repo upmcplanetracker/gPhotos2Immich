@@ -18,7 +18,7 @@
       "name": "Lotte",
       "immichUserId": "replace-with-immich-user-uuid",
       "immichApiKey": "lotte-immich-api-key",
-      "googleEmail": "lotte@gmail.com"
+      "googleEmail": "lotte@example.com"
     }
   ],
   "googleUpload": {
