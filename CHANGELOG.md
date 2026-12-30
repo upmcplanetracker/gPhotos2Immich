@@ -2,6 +2,12 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/gPhotos2Immich/releases).
 
+## v1.2.2
+
+No breaking changes, and the app works as before.
+
+- Documentation: the `dataDir` option and the `/api/test-connection` endpoint were missing. Examples use made-up names. Compared with the original again: it has no newer version than v1.14.8.
+
 ## v1.2.1
 
 No breaking changes, and the app works as before.

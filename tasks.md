@@ -12,7 +12,7 @@
 - [x] T10. `podman/gphotos2immich.container` + docs (README, CONFIGURATION.md, docs/SETUP.md)
 - [x] T11. Verify: gofmt, vet, full tests, race tests; branch, commit, PR
 
-### Not verifiable here (needs Eric's environment)
+### Not verifiable here (needs the real servers)
 
 - [ ] Image build and a rootless run of `podman/gphotos2immich.container` on pihole1 (no registry access here; the unit was
       only checked with `quadlet -dryrun`).
@@ -82,3 +82,8 @@
 
 - [ ] `repairTimes`: note one evening video that shows the next day, turn it on, sync, check the video.
 - [ ] `reuseExistingFiles`: one photo from the phone that is also in a synced album; then the same with an edited photo.
+
+# Tasks: v1.2.2
+
+- [x] Docs against code: `dataDir`, `/api/test-connection`; made-up names in the examples
+- [ ] Tag v1.2.2 after merge (owner)
