@@ -22,8 +22,8 @@ func TestPrefixWriterWithStdlibLog(t *testing.T) {
 	logger := log.New(PrefixWriter{W: &buf, Now: func() time.Time {
 		return time.Date(2026, 12, 2, 11, 40, 44, 0, zone)
 	}}, "", 0)
-	logger.Printf("Web UI login failed user=%q", "rickined")
-	want := "time=2026-12-02T11:40:44-05:00 Web UI login failed user=\"rickined\"\n"
+	logger.Printf("Web UI login failed user=%q", "testuser")
+	want := "time=2026-12-02T11:40:44-05:00 Web UI login failed user=\"testuser\"\n"
 	if buf.String() != want {
 		t.Fatalf("got %q, want %q", buf.String(), want)
 	}

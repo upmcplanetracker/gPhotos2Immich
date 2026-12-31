@@ -132,9 +132,9 @@ func TestSecurityFromEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("WEBUI_PASSWORD_FILE", file)
-	t.Setenv("WEBUI_USER", "eric")
+	t.Setenv("WEBUI_USER", "anna")
 	sec, err = SecurityFromEnv()
-	if err != nil || sec.User != "eric" || sec.Password != "file-pass" {
+	if err != nil || sec.User != "anna" || sec.Password != "file-pass" {
 		t.Fatalf("file: sec=%+v err=%v", sec, err)
 	}
 

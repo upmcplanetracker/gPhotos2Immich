@@ -27,7 +27,7 @@ func (s switchableImmich) GetUserOnce(context.Context) (string, string, error) {
 		}
 		return "u-maria", "Maria", nil
 	}
-	return "u-eric", "Eric", nil
+	return "u-anna", "Anna", nil
 }
 
 func (s switchableImmich) MyAPIKeyPermissions(context.Context) ([]string, error) {
@@ -46,18 +46,18 @@ func newPreflightApp(t *testing.T) (*App, *atomic.Bool, config.GooglePhotosConfi
 	links := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	t.Cleanup(links.Close)
 
-	ericAlbum := config.GooglePhotosConfig{URL: links.URL + "/eric", AlbumName: "Eric's", SyncInterval: "4h"}
+	annaAlbum := config.GooglePhotosConfig{URL: links.URL + "/anna", AlbumName: "Anna's", SyncInterval: "4h"}
 	mariaAlbum := config.GooglePhotosConfig{URL: links.URL + "/maria", AlbumName: "Maria's", SyncInterval: "2h", ImmichAccountID: "maria"}
 	app := newTestApp(t, "http://immich.test/api")
 	app.UpdateConfig(&config.Config{
 		ApiURL:  "http://immich.test/api",
 		DataDir: app.Config().DataDir,
 		Accounts: []config.AccountMapping{
-			{ID: "eric", Name: "Eric", ImmichUserID: "u-eric", ImmichAPIKey: "key-eric"},
+			{ID: "anna", Name: "Anna", ImmichUserID: "u-anna", ImmichAPIKey: "key-anna"},
 			{ID: "maria", Name: "Maria", ImmichUserID: "u-maria", ImmichAPIKey: "key-maria"},
 		},
-		DefaultImportAccount: "eric",
-		GooglePhotos:         []config.GooglePhotosConfig{ericAlbum, mariaAlbum},
+		DefaultImportAccount: "anna",
+		GooglePhotos:         []config.GooglePhotosConfig{annaAlbum, mariaAlbum},
 	})
 	drain(app.configCh)
 
@@ -74,7 +74,7 @@ func newPreflightApp(t *testing.T) (*App, *atomic.Bool, config.GooglePhotosConfi
 			Logger: app.Logger,
 		}
 	}
-	return app, reject, ericAlbum, mariaAlbum
+	return app, reject, annaAlbum, mariaAlbum
 }
 
 func drain(ch chan struct{}) {
@@ -98,7 +98,7 @@ func TestSkipBlockedAlbumsWithoutReportRunsEverything(t *testing.T) {
 }
 
 func TestPreflightSkipsAndRequeuesBlockedAlbum(t *testing.T) {
-	app, reject, ericAlbum, mariaAlbum := newPreflightApp(t)
+	app, reject, annaAlbum, mariaAlbum := newPreflightApp(t)
 
 	report := app.RunPreflight(context.Background())
 	if app.Preflight() != report {
@@ -111,8 +111,8 @@ func TestPreflightSkipsAndRequeuesBlockedAlbum(t *testing.T) {
 	nextRun := map[string]time.Time{}
 	earliest := time.Now().Add(24 * time.Hour)
 	before := time.Now()
-	run, earliest := app.skipBlockedAlbums([]config.GooglePhotosConfig{ericAlbum, mariaAlbum}, nextRun, earliest)
-	if len(run) != 1 || run[0].ScheduleKey() != ericAlbum.ScheduleKey() {
+	run, earliest := app.skipBlockedAlbums([]config.GooglePhotosConfig{annaAlbum, mariaAlbum}, nextRun, earliest)
+	if len(run) != 1 || run[0].ScheduleKey() != annaAlbum.ScheduleKey() {
 		t.Fatalf("runnable = %+v", run)
 	}
 	next := nextRun[mariaAlbum.ScheduleKey()]

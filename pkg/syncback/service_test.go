@@ -518,7 +518,7 @@ func (b blockingUploader) SyncAlbum(context.Context, upload.AlbumMapping) (uploa
 func TestSyncAlbumFindsPrimarySessionAfterRestart(t *testing.T) {
 	primary := &fakeWeb{available: true, albums: []gphotosweb.Album{{Key: "K", Shared: true}}}
 	service := New(Options{
-		Google:         &fakeGoogle{accounts: []string{"eric@example.com"}, version: "v1"},
+		Google:         &fakeGoogle{accounts: []string{"anna@example.com"}, version: "v1"},
 		Resolver:       &fakeResolver{info: AlbumInfo{MediaKey: "K"}},
 		Uploader:       &fakeUploader{},
 		Web:            primary,
@@ -526,7 +526,7 @@ func TestSyncAlbumFindsPrimarySessionAfterRestart(t *testing.T) {
 		WebFactory:     func(string) WebClient { return &fakeWeb{} },
 	})
 	cfg := testConfig()
-	cfg.Accounts = []config.AccountMapping{{ID: "eric", ImmichUserID: "u1", GoogleEmail: "eric@example.com"}}
+	cfg.Accounts = []config.AccountMapping{{ID: "anna", ImmichUserID: "u1", GoogleEmail: "anna@example.com"}}
 	if _, err := service.SyncAlbum(context.Background(), cfg, 0, ""); err != nil {
 		t.Fatal(err)
 	}
