@@ -86,6 +86,8 @@ type Check struct {
 	Target string `json:"target"`
 	Status Status `json:"status"`
 	Detail string `json:"detail"`
+	// Expired is set when Google refused a saved browser session.
+	Expired bool `json:"expired,omitempty"`
 }
 
 // Report is the outcome of one preflight run.
@@ -383,6 +385,15 @@ type cookieTarget struct {
 	albums   []config.GooglePhotosConfig
 }
 
+// CheckSessions only checks the saved Google browser sessions.
+func (rn *Runner) CheckSessions(ctx context.Context) []Check {
+	report := &Report{}
+	if rn.Cfg != nil {
+		rn.checkCookies(ctx, rn.Cfg, report)
+	}
+	return report.Checks
+}
+
 func (rn *Runner) checkCookies(ctx context.Context, cfg *config.Config, report *Report) {
 	var targets []*cookieTarget
 	byPath := make(map[string]*cookieTarget)
@@ -410,6 +421,9 @@ func (rn *Runner) checkCookies(ctx context.Context, cfg *config.Config, report *
 		}
 		t := target(cfg.WebCookiesFileFor(album.ImmichAccountID))
 		t.albums = append(t.albums, album)
+	}
+	if cfg.AlbumDiscovery.Enabled {
+		target(cfg.WebCookiesFileFor(cfg.AlbumDiscovery.AccountID))
 	}
 
 	for _, t := range targets {
@@ -440,11 +454,11 @@ func (rn *Runner) checkCookies(ctx context.Context, cfg *config.Config, report *
 		detail := "Google rejected the browser session (cookies expired or signed out): " + describeError(err)
 		if len(t.albums) > 0 {
 			rn.blockAlbums(report, t.albums, "the Google browser session for this private album was rejected")
-			report.add(Check{Kind: KindCookies, Target: label, Status: StatusFail,
+			report.add(Check{Kind: KindCookies, Target: label, Status: StatusFail, Expired: true,
 				Detail: fmt.Sprintf("%s; %s skipped", detail, albumCount(len(t.albums)))})
 			continue
 		}
-		report.add(Check{Kind: KindCookies, Target: label, Status: StatusWarn, Detail: detail})
+		report.add(Check{Kind: KindCookies, Target: label, Status: StatusWarn, Detail: detail, Expired: true})
 	}
 }
 

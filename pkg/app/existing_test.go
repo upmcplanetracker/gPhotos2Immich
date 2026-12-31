@@ -45,6 +45,9 @@ func (f *fakeLibrary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case call == "GET /server/version":
 		io.WriteString(w, `{"major":4,"minor":0,"patch":0}`)
 		return
+	case call == "GET /albums":
+		io.WriteString(w, `[{"id":"al","albumName":"Trip"}]`)
+		return
 	case call == "GET /albums/al":
 		io.WriteString(w, `{"id":"al","albumName":"Trip"}`)
 		return
@@ -60,13 +63,21 @@ func (f *fakeLibrary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case call == "POST /assets/bulk-upload-check":
 		f.calls = append(f.calls, "check")
-		result := map[string]any{"id": "file", "action": "accept"}
-		for _, a := range f.assets {
-			if a.SHA1 != "" && strings.Contains(string(body), a.SHA1) {
-				result = map[string]any{"id": "file", "action": "reject", "reason": "duplicate", "assetId": a.ID, "isTrashed": a.Trashed}
-			}
+		var asked struct {
+			Assets []struct{ ID, Checksum string }
 		}
-		f.answer(w, map[string]any{"results": []any{result}})
+		json.Unmarshal(body, &asked)
+		results := []any{}
+		for _, file := range asked.Assets {
+			result := map[string]any{"id": file.ID, "action": "accept"}
+			for _, a := range f.assets {
+				if a.SHA1 != "" && a.SHA1 == file.Checksum {
+					result = map[string]any{"id": file.ID, "action": "reject", "reason": "duplicate", "assetId": a.ID, "isTrashed": a.Trashed}
+				}
+			}
+			results = append(results, result)
+		}
+		f.answer(w, map[string]any{"results": results})
 		return
 	case call == "PUT /albums/al/assets":
 		for _, a := range f.assets {
@@ -96,6 +107,9 @@ func (f *fakeLibrary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"message":"Not found or no asset.read access"}`)
+		return
 	case r.Method == http.MethodPatch:
 		if f.refuse != 0 {
 			f.calls = append(f.calls, "refused "+id)

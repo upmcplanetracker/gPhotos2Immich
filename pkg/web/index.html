@@ -544,6 +544,25 @@
             border-top: 1px solid var(--border);
         }
 
+        .album-preview {
+            grid-column: 1 / -1;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px 12px;
+        }
+        .album-preview .test-result { flex: 1 1 260px; margin: 0; overflow-wrap: anywhere; }
+        .preview-panel {
+            margin-top: 12px;
+            padding: 12px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: var(--surface-2);
+        }
+        .preview-panel .field { margin: 0 0 10px; }
+        .preview-panel .btn[hidden] { display: none; }
+        .preview-panel .test-result { margin-top: 8px; overflow-wrap: anywhere; }
+
         .album-import-owner { width: 100%; margin-top: 12px; }
         .album-import-owner summary {
             color: var(--text-secondary);
@@ -904,6 +923,7 @@
 
         .test-result { font-size: 12.5px; color: var(--text-muted); }
         .test-result.success { color: var(--success); }
+        .test-result.warning { color: var(--warning); }
         .test-result.danger { color: var(--danger); }
 
         .toast {
@@ -1879,6 +1899,19 @@
                             <div class="button-row" style="margin-top:12px">
                                 <button class="btn btn-primary" type="button" onclick="openAlbumPicker()"><svg class="icon"><use href="#icon-albums"/></svg>Choose from Google Photos</button>
                                 <button class="btn btn-secondary" type="button" onclick="addAlbumRowAndSave()"><svg class="icon"><use href="#icon-plus"/></svg>Paste a share link</button>
+                                <button class="btn btn-ghost" type="button" onclick="togglePreviewPanel()" aria-controls="previewPanel">Preview a link first</button>
+                            </div>
+                            <div id="previewPanel" class="preview-panel" hidden>
+                                <div class="field">
+                                    <label for="previewUrl">Share link</label>
+                                    <input class="input" id="previewUrl" type="text" placeholder="https://photos.app.goo.gl/..." oninput="$('previewAdd').hidden = true">
+                                    <div class="hint">A pasted album syncs at once. This shows what would be downloaded before you add it.</div>
+                                </div>
+                                <div class="button-row">
+                                    <button class="btn btn-secondary btn-sm" type="button" id="previewRun" onclick="previewShareLink()">Preview</button>
+                                    <button class="btn btn-primary btn-sm" type="button" id="previewAdd" onclick="addPreviewedAlbum()" hidden>Add this album</button>
+                                </div>
+                                <div class="test-result" id="previewStatus" role="status" aria-live="polite"></div>
                             </div>
                         </div>
                     </section>
@@ -2136,6 +2169,13 @@
                                 </label>
                                 <label class="toggle">
                                     <div class="toggle-text">
+                                        <div class="toggle-title">When a Google session expires</div>
+                                        <div class="toggle-desc">Google no longer accepts an account's saved cookies. Checked every 6 hours.</div>
+                                    </div>
+                                    <span class="switch"><input type="checkbox" id="notificationsSessionExpired"><span class="switch-track"></span></span>
+                                </label>
+                                <label class="toggle">
+                                    <div class="toggle-text">
                                         <div class="toggle-title">When an import finishes</div>
                                         <div class="toggle-desc">New photos were added from Google Photos to Immich.</div>
                                     </div>
@@ -2214,6 +2254,13 @@
                                         <div class="toggle-desc">An album could not be read, or one or more items failed.</div>
                                     </div>
                                     <span class="switch"><input type="checkbox" id="ntfySyncFailed"><span class="switch-track"></span></span>
+                                </label>
+                                <label class="toggle">
+                                    <div class="toggle-text">
+                                        <div class="toggle-title">When a Google session expires</div>
+                                        <div class="toggle-desc">Google no longer accepts an account's saved cookies. Checked every 6 hours.</div>
+                                    </div>
+                                    <span class="switch"><input type="checkbox" id="ntfySessionExpired"><span class="switch-track"></span></span>
                                 </label>
                                 <label class="toggle">
                                     <div class="toggle-text">
@@ -2899,6 +2946,10 @@
                 <div class="album-detect" data-role="detect" role="status" aria-live="polite"></div>
                 ${albumSourceBadges(gp)}
                 <button class="btn btn-ghost btn-sm album-remove" type="button" title="Remove album" aria-label="Remove album"><svg class="icon"><use href="#icon-trash"/></svg></button>
+                <div class="album-preview">
+                    <button class="btn btn-secondary btn-sm" type="button" data-action="preview" title="Shows what a sync would do now, without changing anything">Preview sync</button>
+                    <span class="test-result" data-role="preview" role="status" aria-live="polite"></span>
+                </div>
                 <div class="album-backup mode-standard-only">
                     <label class="toggle" style="padding:0;border:0">
                         <div class="toggle-text">
@@ -2970,6 +3021,9 @@
             urlInput.addEventListener('change', () => scheduleAlbumDetection(row));
             nameInput.addEventListener('input', () => scheduleAlbumNameDetection(row));
             nameInput.addEventListener('change', () => scheduleAlbumNameDetection(row));
+            row.querySelector('[data-action="preview"]').addEventListener('click', event => {
+                previewAlbum(albumFromRow(row), event.currentTarget, row.querySelector('[data-role="preview"]'));
+            });
             row.querySelector('[data-action="verify"]').addEventListener('click', () => verifyAlbumRow(row));
             row.querySelector('[data-action="upload"]').addEventListener('click', () => uploadAlbumRow(row));
 
@@ -2979,6 +3033,98 @@
             updateAlbumCount();
             updateOverviewStats();
             populatePrivateTargets();
+        }
+
+        // The sync-list entry a row stands for.
+        function albumFromRow(row) {
+            return {
+                url: row.querySelector('[data-field="url"]').value.trim(),
+                albumName: row.querySelector('[data-field="albumName"]').value.trim(),
+                syncInterval: row.querySelector('[data-field="syncInterval"]').value.trim(),
+                immichAlbumId: row.querySelector('[data-field="immichAlbumId"]').value,
+                immichAccountId: row.querySelector('[data-field="immichAccountId"]')?.value || '',
+                uploadToGoogle: row.dataset.private === '1' ? false : row.querySelector('[data-field="uploadToGoogle"]').checked,
+                googleAlbumKey: row.dataset.albumKey || '',
+                source: row.dataset.source || ''
+            };
+        }
+
+        function counted(n, one) {
+            return `${n} ${n === 1 ? one : one + 's'}`;
+        }
+
+        // What a sync would do, in words. The numbers add up to p.items.
+        function previewText(p) {
+            const target = `${p.newAlbum ? 'a new Immich album' : 'the Immich album'} "${p.immichAlbum}"`;
+            const lines = [`"${p.title}" has ${counted(p.items, 'item')}.`];
+            const fresh = p.newPhotos + p.newVideos;
+            if (fresh) {
+                const kinds = [p.newPhotos && counted(p.newPhotos, 'photo'), p.newVideos && counted(p.newVideos, 'video')].filter(Boolean).join(' and ');
+                const days = !p.newFrom ? '' : p.newFrom === p.newTo ? `, taken ${p.newFrom}` : `, taken ${p.newFrom} to ${p.newTo}`;
+                lines.push(`Would download ${kinds}${days}, into ${target}.`);
+            } else {
+                lines.push('Nothing to download.');
+            }
+            if (p.toAlbum) lines.push(`${p.toAlbum} already in Immich would be added to ${fresh ? 'it' : target}.`);
+            if (p.inAlbum) lines.push(`${p.inAlbum} already in the album.`);
+            if (p.deleted) lines.push(`${p.deleted} deleted in Immich, left out.`);
+            if (p.videosOff) lines.push(`${counted(p.videosOff, 'video')} left out (Skip videos).`);
+            if (p.noDate) lines.push(`${p.noDate} without a date left out (Strict metadata).`);
+            if (p.unreadable) lines.push(`${counted(p.unreadable, 'more item')} could not be read.`);
+            if (p.incomplete) lines.push(`Google returned only part of the list: ${p.incomplete}`);
+            return lines.join(' ');
+        }
+
+        async function previewAlbum(album, button, status) {
+            if (!album.url && !album.googleAlbumKey) {
+                status.textContent = 'Add the share link first.';
+                status.className = 'test-result danger';
+                return false;
+            }
+            button.disabled = true;
+            status.textContent = 'Reading the album. Large ones take a while...';
+            status.className = 'test-result';
+            try {
+                const res = await fetch('/api/preview', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(album)
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || 'The preview failed');
+                status.textContent = previewText(data);
+                status.className = 'test-result' + (data.incomplete || data.unreadable ? ' warning' : ' success');
+                return true;
+            } catch (err) {
+                status.textContent = err.message;
+                status.className = 'test-result danger';
+                return false;
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        function togglePreviewPanel() {
+            const panel = $('previewPanel');
+            panel.hidden = !panel.hidden;
+            if (!panel.hidden) $('previewUrl').focus();
+        }
+
+        async function previewShareLink() {
+            const url = $('previewUrl').value.trim();
+            $('previewAdd').hidden = true;
+            const done = await previewAlbum({ url }, $('previewRun'), $('previewStatus'));
+            // The link may have been changed while the album was read.
+            $('previewAdd').hidden = !done || $('previewUrl').value.trim() !== url;
+        }
+
+        function addPreviewedAlbum() {
+            addAlbumRow({ url: $('previewUrl').value.trim() });
+            scheduleAutosave();
+            $('previewUrl').value = '';
+            $('previewStatus').textContent = '';
+            $('previewAdd').hidden = true;
+            $('previewPanel').hidden = true;
         }
 
         function addAlbumRowAndSave() {
@@ -3582,12 +3728,14 @@
             const immichHint = $('notificationEventsHint');
             if (immichHint) {
                 immichHint.hidden = $('notificationsSyncFailed').checked
+                    || $('notificationsSessionExpired').checked
                     || $('notificationsImportComplete').checked
                     || $('notificationsUploadComplete').checked;
             }
             const ntfyHint = $('ntfyEventsHint');
             if (ntfyHint) {
                 ntfyHint.hidden = $('ntfySyncFailed').checked
+                    || $('ntfySessionExpired').checked
                     || $('ntfyImportComplete').checked
                     || $('ntfyUploadComplete').checked;
             }
@@ -5089,6 +5237,7 @@
                 $('notificationsImmich').checked = !!notifications.immich;
                 $('notificationsImmichAccount').value = notifications.immichAccountId || '';
                 $('notificationsSyncFailed').checked = !!notifications.onSyncFailed;
+                $('notificationsSessionExpired').checked = !!notifications.onSessionExpired;
                 $('notificationsImportComplete').checked = !!notifications.onImportComplete;
                 $('notificationsUploadComplete').checked = !!notifications.onUploadComplete;
                 $('notificationsNtfy').checked = !!ntfy.enabled;
@@ -5101,6 +5250,7 @@
                     : (numericPriority[ntfy.priority] || 'default');
                 $('ntfyPriority').value = priority;
                 $('ntfySyncFailed').checked = !!ntfy.onSyncFailed;
+                $('ntfySessionExpired').checked = !!ntfy.onSessionExpired;
                 $('ntfyImportComplete').checked = !!ntfy.onImportComplete;
                 $('ntfyUploadComplete').checked = !!ntfy.onUploadComplete;
                 state.ntfyToken = ntfy.token || '';
@@ -5323,16 +5473,7 @@
                 repairTimes: $('repairTimes').checked,
                 reuseExistingFiles: $('reuseExistingFiles').checked,
                 uiMode: state.uiMode,
-                googlePhotos: qsa('#albumList .album-row').map(row => ({
-                    url: row.querySelector('[data-field="url"]').value.trim(),
-                    albumName: row.querySelector('[data-field="albumName"]').value.trim(),
-                    syncInterval: row.querySelector('[data-field="syncInterval"]').value.trim(),
-                    immichAlbumId: row.querySelector('[data-field="immichAlbumId"]').value,
-                    immichAccountId: row.querySelector('[data-field="immichAccountId"]')?.value || '',
-                    uploadToGoogle: row.dataset.private === '1' ? false : row.querySelector('[data-field="uploadToGoogle"]').checked,
-                    googleAlbumKey: row.dataset.albumKey || '',
-                    source: row.dataset.source || ''
-                })).filter(gp => gp.url || gp.googleAlbumKey),
+                googlePhotos: qsa('#albumList .album-row').map(albumFromRow).filter(gp => gp.url || gp.googleAlbumKey),
                 removedAlbumKeys: [...state.removedAlbumKeys],
                 albumDiscovery: {
                     enabled: $('discoveryEnabled').checked,
@@ -5356,6 +5497,7 @@
                     immich: $('notificationsImmich').checked,
                     immichAccountId: $('notificationsImmichAccount').value,
                     onSyncFailed: $('notificationsSyncFailed').checked,
+                    onSessionExpired: $('notificationsSessionExpired').checked,
                     onImportComplete: $('notificationsImportComplete').checked,
                     onUploadComplete: $('notificationsUploadComplete').checked,
                     ntfy: {
@@ -5365,6 +5507,7 @@
                         token: ntfyTokenValue,
                         priority: $('ntfyPriority').value,
                         onSyncFailed: $('ntfySyncFailed').checked,
+                        onSessionExpired: $('ntfySessionExpired').checked,
                         onImportComplete: $('ntfyImportComplete').checked,
                         onUploadComplete: $('ntfyUploadComplete').checked
                     }

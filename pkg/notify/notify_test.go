@@ -50,6 +50,25 @@ func TestSendEnabledEvent(t *testing.T) {
 	}
 }
 
+func TestEachChannelHasItsOwnSwitchPerEvent(t *testing.T) {
+	for event, set := range map[Event]func(*config.NotificationsConfig, bool, bool){
+		EventSyncFailed:     func(c *config.NotificationsConfig, i, n bool) { c.OnSyncFailed, c.Ntfy.OnSyncFailed = i, n },
+		EventSessionExpired: func(c *config.NotificationsConfig, i, n bool) { c.OnSessionExpired, c.Ntfy.OnSessionExpired = i, n },
+		EventImportComplete: func(c *config.NotificationsConfig, i, n bool) { c.OnImportComplete, c.Ntfy.OnImportComplete = i, n },
+		EventUploadComplete: func(c *config.NotificationsConfig, i, n bool) { c.OnUploadComplete, c.Ntfy.OnUploadComplete = i, n },
+	} {
+		cfg := config.NotificationsConfig{Immich: true, Ntfy: config.NtfyConfig{Enabled: true}}
+		set(&cfg, true, false)
+		if !immichEventEnabled(cfg, event) || ntfyEventEnabled(cfg.Ntfy, event) {
+			t.Errorf("%s: only the Immich switch is on", event)
+		}
+		set(&cfg, false, true)
+		if immichEventEnabled(cfg, event) || !ntfyEventEnabled(cfg.Ntfy, event) {
+			t.Errorf("%s: only the ntfy switch is on", event)
+		}
+	}
+}
+
 func TestSendSkipsDisabledEvents(t *testing.T) {
 	sender := &fakeSender{}
 	service := New(sender, enabledConfig(), nil)

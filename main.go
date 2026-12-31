@@ -360,6 +360,17 @@ func main() {
 			return appl.Preflight()
 		})
 
+		webUI.SetPreview(func(ctx context.Context, album config.GooglePhotosConfig) (any, bool, error) {
+			currentAppMu.RLock()
+			appl := currentApp
+			currentAppMu.RUnlock()
+			if appl == nil {
+				return nil, false, nil
+			}
+			result, err := appl.Preview(ctx, album)
+			return result, true, err
+		})
+
 		security, err := web.SecurityFromEnv()
 		if err != nil {
 			fatalf("Web UI security: %v", err)

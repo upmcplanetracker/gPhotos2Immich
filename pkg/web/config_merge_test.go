@@ -70,6 +70,10 @@ func TestMergeNotificationsPreservesNestedSettings(t *testing.T) {
 	if merged["immich"] != false || merged["onSyncFailed"] != false {
 		t.Fatalf("form fields were not applied: %#v", merged)
 	}
+	sent := mergeNotifications(merged, config.NotificationsConfig{OnSessionExpired: true}, []byte(`{"onSessionExpired":true}`))
+	if sent["onSessionExpired"] != true || sent["onSyncFailed"] != false {
+		t.Fatalf("onSessionExpired was not applied alone: %#v", sent)
+	}
 	if merged["immichAccountId"] != "acc-1" {
 		t.Fatalf("immichAccountId = %#v", merged["immichAccountId"])
 	}

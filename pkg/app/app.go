@@ -850,6 +850,7 @@ func (a *App) Run(ctx context.Context) error {
 		go a.descriptionWorker(ctx)
 	}
 	a.requeuePendingDescriptions()
+	go a.watchSessions(ctx)
 
 	// Videos left by a killed run are never picked up again.
 	dataDir := cfg.DataDir
@@ -1162,28 +1163,12 @@ func (a *App) resolveAlbumID(ctx context.Context, ac config.GooglePhotosConfig, 
 		}
 		return id
 	}
-	if binding != "" && a.State != nil {
-		if bound, ok := a.State.Get(binding); ok {
-			for _, album := range albums {
-				if album.Id == bound {
-					return bound, nil
-				}
-			}
-		}
+	found, err := a.findAlbum(ctx, ac, albumTitle, albums, scope, logger)
+	if err != nil {
+		return "", err
 	}
-	wanted := strings.TrimSpace(albumTitle)
-	for _, album := range albums {
-		if !strings.EqualFold(strings.TrimSpace(album.AlbumName), wanted) {
-			continue
-		}
-		own, err := a.ownsAlbum(ctx, scope, album)
-		if err != nil {
-			return "", fmt.Errorf("could not check who owns the Immich album %q: %w", albumTitle, err)
-		}
-		if own {
-			return remember(album.Id), nil
-		}
-		logger.Info("Another user shares an album with this name; it is not used. To import into it, choose it for this album", "title", albumTitle)
+	if found != nil {
+		return remember(found.Id), nil
 	}
 	logger.Info("Creating Immich album", "title", albumTitle)
 	newAlbum, err := scope.client.CreateAlbum(ctx, albumTitle)
@@ -1192,6 +1177,35 @@ func (a *App) resolveAlbumID(ctx context.Context, ac config.GooglePhotosConfig, 
 	}
 	cycle.rememberAlbum(scope, *newAlbum)
 	return remember(newAlbum.Id), nil
+}
+
+// findAlbum returns the album in albums that a config entry without an album ID
+// imports into, or nil when it has to be created. It changes nothing.
+func (a *App) findAlbum(ctx context.Context, ac config.GooglePhotosConfig, albumTitle string, albums []immich.Album, scope accountScope, logger *slog.Logger) (*immich.Album, error) {
+	if binding := albumBindingKey(ac, scope); binding != "" && a.State != nil {
+		if bound, ok := a.State.Get(binding); ok {
+			for i := range albums {
+				if albums[i].Id == bound {
+					return &albums[i], nil
+				}
+			}
+		}
+	}
+	wanted := strings.TrimSpace(albumTitle)
+	for i := range albums {
+		if !strings.EqualFold(strings.TrimSpace(albums[i].AlbumName), wanted) {
+			continue
+		}
+		own, err := a.ownsAlbum(ctx, scope, albums[i])
+		if err != nil {
+			return nil, fmt.Errorf("could not check who owns the Immich album %q: %w", albumTitle, err)
+		}
+		if own {
+			return &albums[i], nil
+		}
+		logger.Info("Another user shares an album with this name; it is not used. To import into it, choose it for this album", "title", albumTitle)
+	}
+	return nil, nil
 }
 
 // ownsAlbum reports whether an album belongs to the user of the scope's key.
@@ -1252,14 +1266,24 @@ func (a *App) checkImportOwner(ac config.GooglePhotosConfig) error {
 
 // prefetchAlbumAssets fetches existing assets from an Immich album for deduplication.
 func (a *App) prefetchAlbumAssets(ctx context.Context, albumId string, logger *slog.Logger, client *immich.Client) *immich.AssetIndex {
-	index := immich.NewAssetIndex()
-	if albumId == "" {
-		return index
-	}
-	albumDetails, err := client.GetAlbum(ctx, albumId)
+	index, err := readAlbumAssets(ctx, albumId, client)
 	if err != nil {
 		logger.Warn("Failed to fetch album details", "error", err)
-		return index
+		return immich.NewAssetIndex()
+	}
+	logger.Debug("Pre-fetched album assets", "count", index.Count)
+	return index
+}
+
+// readAlbumAssets returns what an Immich album holds; no album holds nothing.
+func readAlbumAssets(ctx context.Context, albumID string, client *immich.Client) (*immich.AssetIndex, error) {
+	index := immich.NewAssetIndex()
+	if albumID == "" {
+		return index, nil
+	}
+	albumDetails, err := client.GetAlbum(ctx, albumID)
+	if err != nil {
+		return nil, err
 	}
 	for _, asset := range albumDetails.Assets {
 		index.Add(asset.Id, asset.OriginalFileName, "", "")
@@ -1267,8 +1291,7 @@ func (a *App) prefetchAlbumAssets(ctx context.Context, albumId string, logger *s
 			index.ShownAt[asset.Id] = asset.ShownAt
 		}
 	}
-	logger.Debug("Pre-fetched album assets", "count", index.Count)
-	return index
+	return index, nil
 }
 
 type albumRunResult struct {
@@ -1578,81 +1601,58 @@ func (a *App) processItem(ctx context.Context, logger *slog.Logger, cfg *config.
 	if client == nil {
 		client = a.Client
 	}
-	safeId := strings.ReplaceAll(p.ID, "/", "_")
-	safeId = strings.ReplaceAll(safeId, ":", "_")
-	baseName := fmt.Sprintf("gp_%s", safeId)
+	baseName := itemBaseName(p)
+	safeId := strings.TrimPrefix(baseName, itemPrefix)
 	stateKey := scope.namespace + baseName
-	isVideoItem := p.IsVideo
 
-	// Album-level dedup: the album is fetched fresh from Immich, so a hit here
-	// is authoritative even when the persistent state is stale.
-	if assetId, exists := findIndexedAsset(albumAssets, baseName, isVideoItem); exists {
-		logger.Debug("Asset already in album (Immich album lookup)", "id", assetId, "filename", baseName)
-		a.recoverDescription(account, stateKey, assetId, p, albumTitle, albumURL, globalAssets)
-		a.State.Set(stateKey, assetId)
-		a.maybeQueueDescription(account, assetId, p, albumTitle, albumURL, globalAssets)
-		a.repairTime(ctx, logger, client, account, assetId, p.TakenAt, albumAssets, globalAssets)
-		return "", false, 0, 0, nil
-	}
-
-	// Global dedup: assets uploaded by this tool, including compressed
-	// replacements whose filename carries a ".cmp" marker.
-	if assetId, exists := findIndexedAsset(globalAssets, baseName, isVideoItem); exists {
-		logger.Debug("Asset exists in Immich (global search), adding to album", "id", assetId, "filename", baseName)
-		a.recoverDescription(account, stateKey, assetId, p, albumTitle, albumURL, globalAssets)
-		a.State.Set(stateKey, assetId)
-		a.maybeQueueDescription(account, assetId, p, albumTitle, albumURL, globalAssets)
-		a.repairTime(ctx, logger, client, account, assetId, p.TakenAt, albumAssets, globalAssets)
-		return assetId, false, 0, 0, nil
-	}
-
-	// The user's own copy of a photo, which has its own file name. It is not in
-	// the global index, so below it would count as deleted, and with
-	// dedupMode=repair it would be downloaded again by every sync.
-	if known, ok := a.State.Get(stateKey); ok && globalAssets != nil && !globalAssets.IDs[known] &&
-		albumAssets.HasType(known, isVideoItem) {
-		logger.Debug("Asset already in album (persistent dedup cache)", "id", known, "filename", baseName)
-		return "", false, 0, 0, nil
-	}
-
-	// Persistent local state catches assets uploaded under a different
-	// deviceId/filename. Verify it when the global index is available so
-	// deletions and compressed replacements are handled correctly.
-	stateAssetID, stateAction := a.resolveStateAssetIn(scope.namespace, baseName, isVideoItem, globalAssets)
+	plan := a.planItem(cfg, scope.namespace, p, albumAssets, globalAssets)
+	stateAssetID, stateAction := plan.assetID, plan.state
 	switch stateAction {
-	case stateUse:
-		logger.Debug("Asset found in persistent dedup cache", "id", stateAssetID, "filename", baseName)
-		a.maybeQueueDescription(account, stateAssetID, p, albumTitle, albumURL, globalAssets)
-		a.repairTime(ctx, logger, client, account, stateAssetID, p.TakenAt, globalAssets)
-		return stateAssetID, false, 0, 0, nil
-	case stateSkip:
-		logger.Debug("State asset no longer exists in Immich, skipping (dedupMode=safe)",
-			"id", stateAssetID, "filename", baseName)
-		return "", false, 0, 0, nil
 	case stateReupload:
 		logger.Info("State asset is missing from Immich, re-uploading (dedupMode=repair)",
 			"old_id", stateAssetID, "filename", baseName)
 	case stateReprocess:
 		logger.Info("State asset has a different media type, re-processing",
-			"old_id", stateAssetID, "filename", baseName, "is_video", isVideoItem)
+			"old_id", stateAssetID, "filename", baseName, "is_video", p.IsVideo)
+	}
+
+	switch plan.action {
+	case itemInAlbum, itemInLibrary:
+		assetId := plan.assetID
+		a.recoverDescription(account, stateKey, assetId, p, albumTitle, albumURL, globalAssets)
+		a.State.Set(stateKey, assetId)
+		a.maybeQueueDescription(account, assetId, p, albumTitle, albumURL, globalAssets)
+		a.repairTime(ctx, logger, client, account, assetId, p.TakenAt, albumAssets, globalAssets)
+		if plan.action == itemInAlbum {
+			logger.Debug("Asset already in album (Immich album lookup)", "id", assetId, "filename", baseName)
+			return "", false, 0, 0, nil
+		}
+		logger.Debug("Asset exists in Immich (global search), adding to album", "id", assetId, "filename", baseName)
+		return assetId, false, 0, 0, nil
+	case itemOwnCopy:
+		logger.Debug("Asset already in album (persistent dedup cache)", "id", plan.assetID, "filename", baseName)
+		return "", false, 0, 0, nil
+	case itemKnown:
+		logger.Debug("Asset found in persistent dedup cache", "id", stateAssetID, "filename", baseName)
+		a.State.Set(stateKey, stateAssetID) // a replacement has another ID
+		a.maybeQueueDescription(account, stateAssetID, p, albumTitle, albumURL, globalAssets)
+		a.repairTime(ctx, logger, client, account, stateAssetID, p.TakenAt, globalAssets)
+		return stateAssetID, false, 0, 0, nil
+	case itemDeleted:
+		logger.Debug("State asset no longer exists in Immich, skipping (dedupMode=safe)", "filename", baseName)
+		return "", false, 0, 0, nil
+	case itemNoDate:
+		logger.Warn("Skipping item with missing metadata date", "id", p.ID)
+		return "", false, 0, 0, nil
+	case itemVideoOff:
+		logger.Debug("Skipping video item", "id", p.ID)
+		return "", false, 0, 0, nil
 	}
 
 	logger.Debug("Asset not found in dedup, will download",
 		"baseName", baseName,
 		"gp_item_id", p.ID,
 	)
-
-	if cfg.StrictMetadata && p.TakenAt.IsZero() {
-		logger.Warn("Skipping item with missing metadata date",
-			"id", p.ID)
-		return "", false, 0, 0, nil
-	}
-
-	// Known before the download, which would otherwise repeat on every sync.
-	if cfg.SkipVideos && p.IsVideo {
-		logger.Debug("Skipping video item", "id", p.ID)
-		return "", false, 0, 0, nil
-	}
 
 	if stateAction != stateReprocess {
 		if assetId := a.existingFile(ctx, logger, client, p.FileHash); assetId != "" {
@@ -1884,14 +1884,11 @@ const (
 //   - stateUse: the entry is still valid (or a replacement was adopted).
 //   - stateSkip: the asset was deleted and safe mode says to respect that.
 //   - stateReupload: the asset is missing and repair mode wants it back.
-func (a *App) resolveStateAsset(baseName string, isVideo bool, globalAssets *immich.AssetIndex) (string, stateAction) {
-	return a.resolveStateAssetIn("", baseName, isVideo, globalAssets)
-}
-
-// resolveStateAssetIn is resolveStateAsset for the dedup entries of one
-// account namespace ("" for the primary account).
-func (a *App) resolveStateAssetIn(namespace, baseName string, isVideo bool, globalAssets *immich.AssetIndex) (string, stateAction) {
-	assetID, exists := a.State.Get(namespace + baseName)
+//
+// stateKey includes the account's namespace. Nothing is written: a preview asks
+// the same question.
+func (a *App) resolveStateAsset(stateKey, baseName string, isVideo bool, globalAssets *immich.AssetIndex) (string, stateAction) {
+	assetID, exists := a.State.Get(stateKey)
 	if !exists {
 		return "", stateNone
 	}
@@ -1919,7 +1916,6 @@ func (a *App) resolveStateAssetIn(namespace, baseName string, isVideo bool, glob
 
 	if cfg.AdoptReplacements() {
 		if replacement, ok := globalAssets.FindReplacement(baseName, isVideo); ok {
-			a.State.Set(namespace+baseName, replacement)
 			return replacement, stateUse
 		}
 	}

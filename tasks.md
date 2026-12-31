@@ -91,3 +91,15 @@
 
 - [x] Quadlet: comments behind values broke the start
 - [ ] Tag v1.2.3 after merge (owner); v1.2.2 was never tagged
+
+# Tasks: v1.3.0 (see plan.md)
+
+- [x] `onSessionExpired` for Immich and ntfy, with tests
+- [x] Preview: `/api/preview`, button per album, panel for a new link, with tests
+- [x] Weekly workflow that watches the original
+- [x] Docs: CHANGELOG.md, CONFIGURATION.md, comparison in docs/SETUP.md
+
+### Not verifiable here
+
+- [ ] Preview of a real shared album and of a real private album.
+- [ ] Session alert with cookies that Google really refuses.

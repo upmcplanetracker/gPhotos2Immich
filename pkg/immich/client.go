@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1285,29 +1286,47 @@ func (c *Client) UpdateTakenAt(ctx context.Context, assetID, takenAt string) err
 // FindFile returns the ID of this user's asset that holds the file with the given
 // SHA-1 (hex), or "" when there is none. An asset in the trash does not count.
 func (c *Client) FindFile(ctx context.Context, sha1 string) (string, error) {
-	payload, err := json.Marshal(map[string]any{
-		"assets": []map[string]string{{"id": "file", "checksum": sha1}},
-	})
-	if err != nil {
-		return "", fmt.Errorf("failed to marshal upload check: %w", err)
+	found, err := c.FindFiles(ctx, []string{sha1})
+	return found[sha1], err
+}
+
+// findFilesBatch is how many files one upload check asks for.
+const findFilesBatch = 500
+
+// FindFiles is FindFile for many files. The result has only those it found.
+func (c *Client) FindFiles(ctx context.Context, sha1s []string) (map[string]string, error) {
+	found := make(map[string]string)
+	for batch := range slices.Chunk(sha1s, findFilesBatch) {
+		// The answer names each file by the id sent with it.
+		assets := make([]map[string]string, len(batch))
+		for i, sha1 := range batch {
+			assets[i] = map[string]string{"id": sha1, "checksum": sha1}
+		}
+		payload, err := json.Marshal(map[string]any{"assets": assets})
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal upload check: %w", err)
+		}
+		body, err := c.request(ctx, http.MethodPost, "assets/bulk-upload-check", payload, "")
+		if err != nil {
+			return nil, fmt.Errorf("failed to look up files: %w", err)
+		}
+		var answer struct {
+			Results []struct {
+				ID        string `json:"id"`
+				AssetID   string `json:"assetId"`
+				IsTrashed bool   `json:"isTrashed"`
+			} `json:"results"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil {
+			return nil, fmt.Errorf("failed to parse the upload check: %w", err)
+		}
+		for _, result := range answer.Results {
+			if result.AssetID != "" && !result.IsTrashed {
+				found[result.ID] = result.AssetID
+			}
+		}
 	}
-	body, err := c.request(ctx, http.MethodPost, "assets/bulk-upload-check", payload, "")
-	if err != nil {
-		return "", fmt.Errorf("failed to look up a file: %w", err)
-	}
-	var answer struct {
-		Results []struct {
-			AssetID   string `json:"assetId"`
-			IsTrashed bool   `json:"isTrashed"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return "", fmt.Errorf("failed to parse the upload check: %w", err)
-	}
-	if len(answer.Results) != 1 || answer.Results[0].IsTrashed {
-		return "", nil
-	}
-	return answer.Results[0].AssetID, nil
+	return found, nil
 }
 
 func (c *Client) sendUpdate(ctx context.Context, assetID string, update map[string]string) error {

@@ -164,6 +164,7 @@ type NtfyConfig struct {
 	Token            string `json:"token,omitempty"`
 	Priority         string `json:"priority,omitempty"`
 	OnSyncFailed     bool   `json:"onSyncFailed"`
+	OnSessionExpired bool   `json:"onSessionExpired"`
 	OnImportComplete bool   `json:"onImportComplete"`
 	OnUploadComplete bool   `json:"onUploadComplete"`
 }
@@ -175,6 +176,7 @@ type NotificationsConfig struct {
 	Immich           bool       `json:"immich"`
 	ImmichAccountID  string     `json:"immichAccountId,omitempty"` // AccountMapping.ID or ImmichUserID; empty = primary profile
 	OnSyncFailed     bool       `json:"onSyncFailed"`
+	OnSessionExpired bool       `json:"onSessionExpired"`
 	OnImportComplete bool       `json:"onImportComplete"`
 	OnUploadComplete bool       `json:"onUploadComplete"`
 	Ntfy             NtfyConfig `json:"ntfy"`

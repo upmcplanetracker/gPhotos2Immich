@@ -80,7 +80,7 @@ The app checks every credential and endpoint it depends on at startup (right aft
 | Immich | `GET users/me` with the main key | Reported. Syncing waits for Immich anyway. |
 | Account | `GET users/me` with each account's `immichApiKey`; the user must match `immichUserId` | Albums imported through that account are skipped. A timeout or server error is only a warning. |
 | Permissions | `GET api-keys/me` for each distinct key; `all` covers everything | Warning only, listing the missing permissions. Immich versions without the endpoint show "skipped". |
-| Google session | The account's cookies file exists and Google accepts it | Private albums that use the session are skipped. A timeout or server error is only a warning. Accounts without a private album only get a warning. |
+| Google session | The cookies file of each account, and of auto-add, exists and Google accepts it | Private albums that use the session are skipped. A timeout or server error is only a warning. Accounts without a private album only get a warning. |
 | Album | `GET` each share link, following redirects | A 404 or 410 skips the album. Other errors are warnings. |
 | ntfy | `GET <ntfy url>/v1/health` when ntfy is enabled; no notification is sent | Warning only. |
 
@@ -121,6 +121,7 @@ A failed check never stops the app. Everything that doesn't depend on the failed
     "immich": false,
     "immichAccountId": "",
     "onSyncFailed": false,
+    "onSessionExpired": false,
     "onImportComplete": false,
     "onUploadComplete": false,
     "ntfy": {
@@ -130,6 +131,7 @@ A failed check never stops the app. Everything that doesn't depend on the failed
       "token": "",
       "priority": "default",
       "onSyncFailed": false,
+      "onSessionExpired": false,
       "onImportComplete": false,
       "onUploadComplete": false
     }
@@ -195,6 +197,7 @@ Settings in the Web UI save automatically as you change them. The top bar shows 
 | `notifications.immich` | bool | `false` | Send notifications through Immich's admin notification API. |
 | `notifications.immichAccountId` | string | empty | Account mapping id or Immich user id whose API key sends the notification. Empty uses the default import account. |
 | `notifications.onSyncFailed` | bool | `false` | Notify when an album cannot be read or an item fails. |
+| `notifications.onSessionExpired` | bool | `false` | Notify when Google no longer accepts an account's browser cookies. See [Notifications](#notifications). |
 | `notifications.onImportComplete` | bool | `false` | Notify when new photos were imported into Immich. |
 | `notifications.onUploadComplete` | bool | `false` | Notify when an Immich album finished uploading to Google Photos. |
 | `notifications.ntfy.enabled` | bool | `false` | Send notifications through ntfy as an independent second channel. |
@@ -203,6 +206,7 @@ Settings in the Web UI save automatically as you change them. The top bar shows 
 | `notifications.ntfy.token` | string | none | Optional bearer token for a protected ntfy server. Stored in `config.json`; keep the data directory private. |
 | `notifications.ntfy.priority` | string | `default` | `min`, `low`, `default`, `high`, `urgent`, `max`, or `1`–`5`. |
 | `notifications.ntfy.onSyncFailed` | bool | `false` | Notify through ntfy when a sync fails. |
+| `notifications.ntfy.onSessionExpired` | bool | `false` | Notify through ntfy when Google no longer accepts an account's browser cookies. |
 | `notifications.ntfy.onImportComplete` | bool | `false` | Notify through ntfy when an import finishes. |
 | `notifications.ntfy.onUploadComplete` | bool | `false` | Notify through ntfy when an Immich album finished uploading to Google Photos. |
 
@@ -399,6 +403,8 @@ Notifications are optional. Two independent channels are available:
 
 Each channel has its own event switches. If one channel fails, the other still sends, and a failed notification never interrupts a sync. An album that Google returns only partly (a later page fails to load) is imported as far as it was read and counted as a failed album, so it shows up in the sync-failed notification instead of passing silently. The **Send test notification** button reports the exact error for the chosen channel.
 
+**When a Google session expires** (`onSessionExpired`): browser cookies stop working after a while, or when you sign out or change the password. Private albums, auto-add and uploads to albums you don't own then fail; albums with a share link keep syncing. With this switch on, the saved cookies are tried a minute after the start and then every 6 hours. If Google refuses them twice in a row, a minute apart, you get one message with the name of the account, and a reminder every week until you replace them. A timeout or an error at Google sends nothing.
+
 Everything is configured under **Notifications** in the Web UI. The Immich target list only offers accounts with a working Immich API key. ntfy settings and the access token are stored in `config.json`, so keep the data directory private.
 
 ## Album picker and auto-add
@@ -420,6 +426,14 @@ Both features read the album list of a Google account through its browser sessio
 - A restart continues the scan schedule instead of scanning again.
 - A scan only uses a complete album list. If Google's list cannot be read to the end, the scan fails and is retried, so a baseline never misses albums that exist.
 
+### Preview a sync
+
+An album you paste or pick syncs at once. To see first what it would bring, use **Preview a link first** on the Albums page: it counts what would be downloaded, with the first and last date, what Immich already has, and what your settings leave out. **Add this album** then puts it in the sync list. Each album in the list has a **Preview sync** button that does the same with the saved settings.
+
+- A preview writes nothing, neither to Immich nor to the dedup state. It reads the whole album list from Google, so a large album takes a while.
+- The sync uses the same rules, so the numbers match unless something changes in between. One case can't be known before the download: Immich may already have a file under another name, for example from your phone. It is then downloaded, but not stored twice.
+- Private albums are covered too. The upload to Google Photos isn't.
+
 The settings page autosaves the whole album list. Albums added by the picker or the scan while the page is open are kept on the next save. A row with a Google album key is only removed when you delete it in the UI.
 
 ## Private album import (experimental)
@@ -440,6 +454,7 @@ When the Web UI is enabled, the embedded server provides the following endpoints
 | --- | --- | --- |
 | `/api/sync` | `POST` / `GET` | Trigger an immediate sync run of all configured albums outside their normal sync interval. Calls that a browser marks as coming from another website are refused. Returns `{"status":"ok","message":"Sync triggered"}`. |
 | `/sync_now` | `POST` / `GET` | Alias for `/api/sync`, convenient for Home Assistant buttons or curl commands. |
+| `/api/preview` | `POST` | What a sync of an album would do now, without changing anything. The body has the fields of an entry of `googlePhotos`, for example `{"url":"https://photos.app.goo.gl/...","immichAccountId":""}`; the album need not be in the list. Returns `items` and what they consist of: `newPhotos`, `newVideos`, `inAlbum`, `toAlbum`, `deleted`, `noDate`, `videosOff`. One at a time; a second one gets `409`. |
 | `/api/status` | `GET` | Return current album synchronization progress, Immich connection status, and `lastRun`/`nextRun` timestamps. |
 | `/sync/status` | `GET` | Alias for `/api/status`. |
 | `/api/logs` | `GET` | Return the latest raw application logs. |
