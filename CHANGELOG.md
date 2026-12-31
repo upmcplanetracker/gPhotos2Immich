@@ -2,6 +2,12 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/gPhotos2Immich/releases).
 
+## v1.3.1
+
+No breaking changes, and the app works as before.
+
+- Build: the GitHub workflows use `actions/setup-go` 7.1.0 (was 7.0.0).
+
 ## v1.3.0
 
 No breaking changes.
