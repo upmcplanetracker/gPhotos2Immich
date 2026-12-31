@@ -35,7 +35,7 @@ func newGuardHarness(t *testing.T, sec Security) *guardHarness {
 }
 
 func defaultSec() Security {
-	return Security{User: "rickined", Password: "s3cret-pass", MaxLoginFailures: 5, LoginLockout: 15 * time.Minute}
+	return Security{User: "testuser", Password: "s3cret-pass", MaxLoginFailures: 5, LoginLockout: 15 * time.Minute}
 }
 
 // do sends one request from ip. Empty user and pass send no credentials.
@@ -66,7 +66,7 @@ func TestLoginGuardBrowserPromptIsNotAFailure(t *testing.T) {
 	if logs := h.joinedLogs(); logs != "" {
 		t.Fatalf("requests without credentials were logged: %s", logs)
 	}
-	if w := h.do("192.0.2.10", "rickined", "s3cret-pass"); w.Code != http.StatusOK {
+	if w := h.do("192.0.2.10", "testuser", "s3cret-pass"); w.Code != http.StatusOK {
 		t.Fatalf("login after prompts = %d", w.Code)
 	}
 }
@@ -74,24 +74,24 @@ func TestLoginGuardBrowserPromptIsNotAFailure(t *testing.T) {
 func TestLoginGuardLocksOutAfterMaxFailures(t *testing.T) {
 	h := newGuardHarness(t, defaultSec())
 	for i := 1; i <= 5; i++ {
-		if w := h.do("192.0.2.10", "rickined", "guess"+fmt.Sprint(i)); w.Code != http.StatusUnauthorized {
+		if w := h.do("192.0.2.10", "testuser", "guess"+fmt.Sprint(i)); w.Code != http.StatusUnauthorized {
 			t.Fatalf("failure %d = %d", i, w.Code)
 		}
 	}
 	// Even the right password is refused while locked out.
-	w := h.do("192.0.2.10", "rickined", "s3cret-pass")
+	w := h.do("192.0.2.10", "testuser", "s3cret-pass")
 	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "900" {
 		t.Fatalf("locked = %d Retry-After=%q", w.Code, w.Header().Get("Retry-After"))
 	}
 	// Another client is unaffected.
-	if w := h.do("192.0.2.99", "rickined", "s3cret-pass"); w.Code != http.StatusOK {
+	if w := h.do("192.0.2.99", "testuser", "s3cret-pass"); w.Code != http.StatusOK {
 		t.Fatalf("other client = %d", w.Code)
 	}
 
 	logs := h.joinedLogs()
 	for _, want := range []string{
-		`Web UI login failed user="rickined" ip=192.0.2.10 failures=1/5`,
-		`Web UI login failed user="rickined" ip=192.0.2.10 failures=5/5`,
+		`Web UI login failed user="testuser" ip=192.0.2.10 failures=1/5`,
+		`Web UI login failed user="testuser" ip=192.0.2.10 failures=5/5`,
 		`Web UI login locked out ip=192.0.2.10 for=15m0s lockouts=1`,
 	} {
 		if !strings.Contains(logs, want) {
@@ -111,17 +111,17 @@ func TestLoginGuardLocksOutAfterMaxFailures(t *testing.T) {
 func TestLoginGuardLockoutExpiresAndSuccessResets(t *testing.T) {
 	h := newGuardHarness(t, defaultSec())
 	for i := 0; i < 5; i++ {
-		h.do("192.0.2.10", "rickined", "wrong")
+		h.do("192.0.2.10", "testuser", "wrong")
 	}
 	h.now = h.now.Add(15*time.Minute + time.Second)
-	if w := h.do("192.0.2.10", "rickined", "s3cret-pass"); w.Code != http.StatusOK {
+	if w := h.do("192.0.2.10", "testuser", "s3cret-pass"); w.Code != http.StatusOK {
 		t.Fatalf("after expiry = %d", w.Code)
 	}
 	// The successful login cleared the history: four more misses don't lock.
 	for i := 0; i < 4; i++ {
-		h.do("192.0.2.10", "rickined", "wrong")
+		h.do("192.0.2.10", "testuser", "wrong")
 	}
-	if w := h.do("192.0.2.10", "rickined", "s3cret-pass"); w.Code != http.StatusOK {
+	if w := h.do("192.0.2.10", "testuser", "s3cret-pass"); w.Code != http.StatusOK {
 		t.Fatalf("after reset = %d", w.Code)
 	}
 }
@@ -129,13 +129,13 @@ func TestLoginGuardLockoutExpiresAndSuccessResets(t *testing.T) {
 func TestLoginGuardFailuresOutsideWindowDoNotAddUp(t *testing.T) {
 	h := newGuardHarness(t, defaultSec())
 	for i := 0; i < 4; i++ {
-		h.do("192.0.2.10", "rickined", "wrong")
+		h.do("192.0.2.10", "testuser", "wrong")
 	}
 	h.now = h.now.Add(16 * time.Minute)
 	for i := 0; i < 4; i++ {
-		h.do("192.0.2.10", "rickined", "wrong")
+		h.do("192.0.2.10", "testuser", "wrong")
 	}
-	if w := h.do("192.0.2.10", "rickined", "s3cret-pass"); w.Code != http.StatusOK {
+	if w := h.do("192.0.2.10", "testuser", "s3cret-pass"); w.Code != http.StatusOK {
 		t.Fatalf("failures spread over two windows locked the client: %d", w.Code)
 	}
 }
@@ -175,7 +175,7 @@ func TestLoginGuardDisabledStillLogs(t *testing.T) {
 	sec.MaxLoginFailures = 0
 	h := newGuardHarness(t, sec)
 	for i := 0; i < 20; i++ {
-		if w := h.do("192.0.2.10", "rickined", "wrong"); w.Code != http.StatusUnauthorized {
+		if w := h.do("192.0.2.10", "testuser", "wrong"); w.Code != http.StatusUnauthorized {
 			t.Fatalf("request %d = %d", i, w.Code)
 		}
 	}
@@ -188,7 +188,7 @@ func TestLoginGuardDisabledStillLogs(t *testing.T) {
 func TestLoginGuardHealthCheckWhileLocked(t *testing.T) {
 	h := newGuardHarness(t, defaultSec())
 	for i := 0; i < 5; i++ {
-		h.do("192.0.2.10", "rickined", "wrong")
+		h.do("192.0.2.10", "testuser", "wrong")
 	}
 	r := httptest.NewRequest(http.MethodGet, HealthPath, nil)
 	r.RemoteAddr = "192.0.2.10:50000"
@@ -211,7 +211,7 @@ func TestLoginGuardBehindTrustedProxy(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = "10.0.0.2:443"
 		r.Header.Set("X-Forwarded-For", xff)
-		r.SetBasicAuth("rickined", pass)
+		r.SetBasicAuth("testuser", pass)
 		w := httptest.NewRecorder()
 		h.handler.ServeHTTP(w, r)
 		return w.Code
@@ -229,7 +229,7 @@ func TestLoginGuardBehindTrustedProxy(t *testing.T) {
 }
 
 func TestClientIP(t *testing.T) {
-	trusted, err := parseTrustedProxies("10.0.0.0/8, 192.168.1.40, fd00::/8")
+	trusted, err := parseTrustedProxies("10.0.0.0/8, 192.168.1.50, fd00::/8")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestClientIP(t *testing.T) {
 		{name: "untrusted peer cannot spoof", remote: "203.0.113.7:1234", xff: []string{"1.2.3.4"}, trusted: true, want: "203.0.113.7"},
 		{name: "trusted peer", remote: "10.0.0.2:1234", xff: []string{"198.51.100.4"}, trusted: true, want: "198.51.100.4"},
 		{name: "right-most untrusted hop", remote: "10.0.0.2:1234", xff: []string{"1.2.3.4, 198.51.100.4, 10.0.0.9"}, trusted: true, want: "198.51.100.4"},
-		{name: "multiple headers", remote: "192.168.1.40:1234", xff: []string{"1.2.3.4", "198.51.100.4"}, trusted: true, want: "198.51.100.4"},
+		{name: "multiple headers", remote: "192.168.1.50:1234", xff: []string{"1.2.3.4", "198.51.100.4"}, trusted: true, want: "198.51.100.4"},
 		{name: "malformed hop", remote: "10.0.0.2:1234", xff: []string{"not-an-ip"}, trusted: true, want: "10.0.0.2"},
 		{name: "all hops trusted", remote: "10.0.0.2:1234", xff: []string{"10.0.0.3"}, trusted: true, want: "10.0.0.2"},
 		{name: "ipv6 proxy", remote: "[fd00::1]:1234", xff: []string{"2001:db8::7"}, trusted: true, want: "2001:db8::7"},

@@ -17,11 +17,11 @@ func TestAccountLabel(t *testing.T) {
 		ApiURL:  "http://immich.test/api",
 		DataDir: app.Config().DataDir,
 		Accounts: []config.AccountMapping{
-			{ID: "eric", Name: "Jane Miller", ImmichUserID: "u-eric", ImmichAPIKey: "key-eric"},
+			{ID: "anna", Name: "Jane Miller", ImmichUserID: "u-anna", ImmichAPIKey: "key-anna"},
 			{ID: "maria", Name: "Maria Miller", ImmichUserID: "u-maria", ImmichAPIKey: "key-maria"},
 			{ID: "grandpa", Name: "Grandpa", ImmichUserID: "u-gp"},
 		},
-		DefaultImportAccount: "eric",
+		DefaultImportAccount: "anna",
 	})
 	tests := map[string]string{
 		"":        "Jane Miller",  // no import owner: default import account

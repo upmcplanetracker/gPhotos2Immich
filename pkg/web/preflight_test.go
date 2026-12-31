@@ -62,7 +62,7 @@ func TestPreflightWithoutAppChecksConfigFile(t *testing.T) {
 	immichServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/users/me":
-			_, _ = w.Write([]byte(`{"id":"u1","name":"Eric"}`))
+			_, _ = w.Write([]byte(`{"id":"u1","name":"Anna"}`))
 		case "/api/api-keys/me":
 			_, _ = w.Write([]byte(`{"permissions":["all"]}`))
 		default:

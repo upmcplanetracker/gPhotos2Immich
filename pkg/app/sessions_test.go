@@ -36,7 +36,7 @@ func TestExpiredSessionIsReportedOnce(t *testing.T) {
 	notes := &countedNotes{}
 	cfg := &config.Config{
 		ApiURL: "http://immich.test/api", DataDir: app.Config().DataDir,
-		Accounts:      []config.AccountMapping{{ID: "eric", Name: "Eric", ImmichUserID: "u", ImmichAPIKey: "k", WebCookiesFile: "x-cookies.txt"}},
+		Accounts:      []config.AccountMapping{{ID: "anna", Name: "Anna", ImmichUserID: "u", ImmichAPIKey: "k", WebCookiesFile: "x-cookies.txt"}},
 		Notifications: config.NotificationsConfig{Immich: true, OnSyncFailed: true},
 	}
 	answers := []error{gphotosweb.ErrNoSession}
