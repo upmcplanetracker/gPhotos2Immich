@@ -294,11 +294,11 @@ func TestTruncatedIndexProvesNoDeletion(t *testing.T) {
 	app := newTestApp(t, "http://immich.test")
 	app.State.Set("gp_a", "asset-a")
 	index := immich.NewAssetIndex()
-	if _, action := app.resolveStateAsset("gp_a", false, index); action != stateSkip {
+	if _, action := app.resolveStateAsset("gp_a", "gp_a", false, index); action != stateSkip {
 		t.Fatalf("complete index: action = %v", action)
 	}
 	index.Truncated = true
-	if id, action := app.resolveStateAsset("gp_a", false, index); action != stateUse || id != "asset-a" {
+	if id, action := app.resolveStateAsset("gp_a", "gp_a", false, index); action != stateUse || id != "asset-a" {
 		t.Fatalf("truncated index: action = %v id = %q", action, id)
 	}
 }

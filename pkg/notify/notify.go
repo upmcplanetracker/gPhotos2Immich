@@ -22,6 +22,7 @@ type Event string
 
 const (
 	EventSyncFailed     Event = "syncFailed"
+	EventSessionExpired Event = "sessionExpired"
 	EventImportComplete Event = "importComplete"
 	EventUploadComplete Event = "uploadComplete"
 )
@@ -135,6 +136,8 @@ func immichEventEnabled(cfg config.NotificationsConfig, event Event) bool {
 	switch event {
 	case EventSyncFailed:
 		return cfg.OnSyncFailed
+	case EventSessionExpired:
+		return cfg.OnSessionExpired
 	case EventImportComplete:
 		return cfg.OnImportComplete
 	case EventUploadComplete:
@@ -151,6 +154,8 @@ func ntfyEventEnabled(cfg config.NtfyConfig, event Event) bool {
 	switch event {
 	case EventSyncFailed:
 		return cfg.OnSyncFailed
+	case EventSessionExpired:
+		return cfg.OnSessionExpired
 	case EventImportComplete:
 		return cfg.OnImportComplete
 	case EventUploadComplete:

@@ -241,3 +241,15 @@ clip, because it takes it for an incomplete pair.
 | ID | Kind | Where | Failure | Fix |
 |----|------|-------|---------|-----|
 | X1 | Waste | `processItem`, `dedupMode=repair` | A photo Immich had under its own name isn't in the index of `gp_` files, so it counted as deleted and was downloaded again by every sync. | An asset that is in the album is there. |
+
+---
+
+# Plan: v1.3.0, session alert and preview (Dec 30, 2026)
+
+- **Session alert** (`pkg/app/sessions.go`). The preflight checks see an expired session only at the start and after a
+  config change. Now the saved cookies are tried every 6 hours, only while the alert is on. Two refusals a minute apart
+  make one message; a timeout makes none; a reminder follows every week.
+- **Preview** (`pkg/app/preview.go`). The decision on one item moved out of `processItem` into `planItem`
+  (`pkg/app/plan.go`), which writes and requests nothing. The sync acts on it and the preview counts it, so they can't
+  drift apart. Whatever can't be read is an error: an empty list would show everything as new.
+- A new album syncs as soon as it is saved, so the preview takes a link that is not in the list yet.

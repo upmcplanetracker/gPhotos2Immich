@@ -2,6 +2,16 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/gPhotos2Immich/releases).
 
+## v1.3.0
+
+No breaking changes.
+
+**New**
+
+- **Preview.** *Preview a link first* on the Albums page shows what a share link would bring before you add it, and each album has a *Preview sync* button. Nothing is changed. See [Preview a sync](CONFIGURATION.md#preview-a-sync).
+- **Alert when a Google session expires** (`onSessionExpired`), through Immich or ntfy. Off by default. See [Notifications](CONFIGURATION.md#notifications).
+- The startup checks also try the browser session that auto-add uses.
+
 ## v1.2.3
 
 No breaking changes. Only the Podman Quadlet file changed.

@@ -105,6 +105,7 @@ type Server struct {
 	// then writes the whole list, so two at once could drop one of them.
 	accountsMu sync.Mutex
 	preflight  preflightHooks
+	preview    previewHook
 }
 
 func NewServer(configPath string) *Server {
@@ -130,6 +131,7 @@ func (s *Server) Start(addr string, sec Security) error {
 	mux.HandleFunc("/sync/status", s.handleStatus)
 	mux.HandleFunc("/api/sync", s.handleSync)
 	mux.HandleFunc("/sync_now", s.handleSync)
+	mux.HandleFunc("/api/preview", s.handlePreview)
 	mux.HandleFunc("/api/google/account", s.handleGoogleAccount)
 	mux.HandleFunc("/api/google/albums", s.handleGoogleAlbums)
 	mux.HandleFunc("/api/google/verify", s.handleGoogleVerify)
@@ -582,6 +584,9 @@ func mergeNotifications(existing interface{}, incoming config.NotificationsConfi
 	}
 	if _, ok := sent["onSyncFailed"]; ok {
 		merged["onSyncFailed"] = incoming.OnSyncFailed
+	}
+	if _, ok := sent["onSessionExpired"]; ok {
+		merged["onSessionExpired"] = incoming.OnSessionExpired
 	}
 	if _, ok := sent["onImportComplete"]; ok {
 		merged["onImportComplete"] = incoming.OnImportComplete

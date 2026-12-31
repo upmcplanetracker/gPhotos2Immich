@@ -4,7 +4,7 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 
 ## Changes from original repo
 
-Compared on **December 30, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `4497650` (December 27, 2026, v1.14.8). The fork's version is **v1.2.3**; the two number their versions separately. This fork started from v1.14.5 (`71a31bd`) in December 2026 and doesn't merge from the original.
+Compared on **December 30, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `4497650` (December 27, 2026, v1.14.8). The fork's version is **v1.3.0**; the two number their versions separately. This fork started from v1.14.5 (`71a31bd`) in December 2026 and doesn't merge from the original. Every Monday, [a workflow](../.github/workflows/upstream.yml) opens an issue here if the original has changed since. After comparing, update this section and `COMPARED` in that file.
 
 Both are licensed under AGPL-3.0, which requires a fork to keep the same license. The Web UI links to this fork's source code in its footer, because the AGPL requires a modified version to offer it to its users. If you change the code yourself, point that link in `pkg/web/index.html` at your own copy.
 
@@ -19,6 +19,8 @@ Both are licensed under AGPL-3.0, which requires a fork to keep the same license
 
 - **Album picker.** Choose albums from your Google account (owned and shared) instead of pasting share links. Albums without a share link sync on a schedule as *private albums* through the account's browser session, and originals are downloaded. The original can import a private album by hand, but not on a schedule.
 - **Auto-add new albums (optional).** Watches a Google account and adds new albums that have a share link to the sync list. The first scan records a baseline, and removed albums stay removed.
+- **Preview.** Shows what a sync of an album would download, before you add it or at any time. See [Preview a sync](../CONFIGURATION.md#preview-a-sync).
+- **Alert when a Google session expires**, separate from failed syncs. See [Notifications](../CONFIGURATION.md#notifications).
 - **Hardening.**
   - The Web UI needs a password (`WEBUI_PASSWORD_FILE` / `WEBUI_PASSWORD`), unless `WEBUI_ALLOW_NO_PASSWORD=true`. The original's has none. `LISTEN_ADDR` sets the bind address.
   - Failed logins are logged with the username and IP, and an IP is locked out after 5 wrong logins (`WEBUI_LOGIN_MAX_FAILURES`, `WEBUI_LOGIN_LOCKOUT`, `WEBUI_TRUSTED_PROXIES`).

@@ -191,7 +191,7 @@ func TestResolveStateAsset(t *testing.T) {
 
 	t.Run("no state entry", func(t *testing.T) {
 		app := newApp(t, "safe")
-		if _, action := app.resolveStateAsset("gp_x", false, global()); action != stateNone {
+		if _, action := app.resolveStateAsset("gp_x", "gp_x", false, global()); action != stateNone {
 			t.Fatalf("expected stateNone, got %v", action)
 		}
 	})
@@ -200,7 +200,7 @@ func TestResolveStateAsset(t *testing.T) {
 		app := newApp(t, "safe")
 		app.State.Set("gp_x", "img1")
 		idx := global(struct{ id, name, typ string }{"img1", "gp_x.jpg", "IMAGE"})
-		id, action := app.resolveStateAsset("gp_x", false, idx)
+		id, action := app.resolveStateAsset("gp_x", "gp_x", false, idx)
 		if action != stateUse || id != "img1" {
 			t.Fatalf("expected stateUse img1, got %v %q", action, id)
 		}
@@ -209,7 +209,7 @@ func TestResolveStateAsset(t *testing.T) {
 	t.Run("deleted asset is skipped in safe mode", func(t *testing.T) {
 		app := newApp(t, "safe")
 		app.State.Set("gp_x", "gone")
-		if _, action := app.resolveStateAsset("gp_x", false, global()); action != stateSkip {
+		if _, action := app.resolveStateAsset("gp_x", "gp_x", false, global()); action != stateSkip {
 			t.Fatalf("expected stateSkip, got %v", action)
 		}
 	})
@@ -218,9 +218,16 @@ func TestResolveStateAsset(t *testing.T) {
 		app := newApp(t, "safe")
 		app.State.Set("gp_x", "gone")
 		idx := global(struct{ id, name, typ string }{"cmp1", "gp_x.cmp.jpg", "IMAGE"})
-		id, action := app.resolveStateAsset("gp_x", false, idx)
+		id, action := app.resolveStateAsset("gp_x", "gp_x", false, idx)
 		if action != stateUse || id != "cmp1" {
 			t.Fatalf("expected adopted cmp1, got %v %q", action, id)
+		}
+		// Asking changes nothing (a preview asks too); the sync records it.
+		if stored, _ := app.State.Get("gp_x"); stored != "gone" {
+			t.Fatalf("state was changed by asking: %q", stored)
+		}
+		if _, _, _, _, err := app.processItem(context.Background(), app.Logger, nil, accountScope{}, "", googlephotos.Photo{ID: "x"}, "", "", nil, idx); err != nil {
+			t.Fatal(err)
 		}
 		if stored, _ := app.State.Get("gp_x"); stored != "cmp1" {
 			t.Fatalf("state was not updated to replacement: %q", stored)
@@ -230,7 +237,7 @@ func TestResolveStateAsset(t *testing.T) {
 	t.Run("repair mode reuploads missing asset", func(t *testing.T) {
 		app := newApp(t, "repair")
 		app.State.Set("gp_x", "gone")
-		if _, action := app.resolveStateAsset("gp_x", false, global()); action != stateReupload {
+		if _, action := app.resolveStateAsset("gp_x", "gp_x", false, global()); action != stateReupload {
 			t.Fatalf("expected stateReupload, got %v", action)
 		}
 	})
@@ -238,7 +245,7 @@ func TestResolveStateAsset(t *testing.T) {
 	t.Run("fast mode trusts state", func(t *testing.T) {
 		app := newApp(t, "fast")
 		app.State.Set("gp_x", "gone")
-		id, action := app.resolveStateAsset("gp_x", false, global())
+		id, action := app.resolveStateAsset("gp_x", "gp_x", false, global())
 		if action != stateUse || id != "gone" {
 			t.Fatalf("expected trusted state, got %v %q", action, id)
 		}
@@ -248,7 +255,7 @@ func TestResolveStateAsset(t *testing.T) {
 		app := newApp(t, "safe")
 		app.State.Set("gp_x", "vid1")
 		idx := global(struct{ id, name, typ string }{id: "vid1", name: "gp_x.mov", typ: "VIDEO"})
-		id, action := app.resolveStateAsset("gp_x", false, idx)
+		id, action := app.resolveStateAsset("gp_x", "gp_x", false, idx)
 		if action != stateReprocess || id != "vid1" {
 			t.Fatalf("expected stateReprocess with vid1, got %v %q", action, id)
 		}
@@ -257,7 +264,7 @@ func TestResolveStateAsset(t *testing.T) {
 	t.Run("missing global index trusts state", func(t *testing.T) {
 		app := newApp(t, "safe")
 		app.State.Set("gp_x", "gone")
-		id, action := app.resolveStateAsset("gp_x", false, nil)
+		id, action := app.resolveStateAsset("gp_x", "gp_x", false, nil)
 		if action != stateUse || id != "gone" {
 			t.Fatalf("expected trusted state, got %v %q", action, id)
 		}

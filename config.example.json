@@ -39,6 +39,7 @@
     "immich": false,
     "immichAccountId": "",
     "onSyncFailed": false,
+    "onSessionExpired": false,
     "onImportComplete": false,
     "onUploadComplete": false,
     "ntfy": {
@@ -48,6 +49,7 @@
       "token": "",
       "priority": "default",
       "onSyncFailed": false,
+      "onSessionExpired": false,
       "onImportComplete": false,
       "onUploadComplete": false
     }
