@@ -4,7 +4,7 @@ Install, troubleshooting, logging and release notes. Every config option is in [
 
 ## Changes from original repo
 
-Compared on **December 31, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `4497650` (December 27, 2026, v1.14.8). The fork's version is **v1.3.2**; the two number their versions separately. This fork started from v1.14.5 (`71a31bd`) in December 2026 and doesn't merge from the original. Every Monday, [a workflow](../.github/workflows/upstream.yml) opens an issue here if the original has changed since. After comparing, update this section and `COMPARED` in that file.
+Compared on **December 31, 2026** with [warreth/gPhotos2Immich](https://github.com/warreth/gPhotos2Immich) at `4497650` (December 27, 2026, v1.14.8). The fork's version is **v1.3.3**; the two number their versions separately. This fork started from v1.14.5 (`71a31bd`) in December 2026 and doesn't merge from the original. Every Monday, [a workflow](../.github/workflows/upstream.yml) opens an issue here if the original has changed since. After comparing, update this section and `COMPARED` in that file.
 
 Both are licensed under AGPL-3.0, which requires a fork to keep the same license. The Web UI links to this fork's source code in its footer, because the AGPL requires a modified version to offer it to its users. If you change the code yourself, point that link in `pkg/web/index.html` at your own copy.
 
@@ -36,7 +36,7 @@ Both are licensed under AGPL-3.0, which requires a fork to keep the same license
 - **Retries.** Failed albums are tried again after minutes instead of a whole sync interval, and stalled transfers are cut off.
 - **Logs.** An optional heartbeat line, and the account behind each album.
 - **Preflight checks.** At startup, after config changes and from a dashboard button, the app checks every Immich key (and that it belongs to the right user), key permissions, each Google browser session, every shared album link and ntfy. A failed check skips only the albums that depend on it.
-- **amd64-only image** at `ghcr.io/upmcplanetracker/gphotos2immich`. CI runs format, vet, race tests and govulncheck; Dependabot updates the dependencies.
+- **amd64-only image** at `ghcr.io/upmcplanetracker/gphotos2immich`. CI runs format, vet, race tests and govulncheck; Dependabot updates the dependencies and the base images, which are pinned to a digest.
   There is no arm64 image because the bundled Immich → Google Photos uploader, [gotohp](https://github.com/xob0t/gotohp), is only published for amd64 on Linux. This image builds it from source, but I have no arm64 hardware to test that. If you run arm64 and are willing to test, open an issue.
 - **Left out:** the root entrypoint that fixes file ownership. Make `config.json` and `data` writable for UID 1000 yourself; if `data` isn't, the log says so at startup.
 

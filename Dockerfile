@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
 #
 # Hardened amd64 image:
-#   - pinned base images (kept current by Dependabot)
+#   - base images pinned to a digest (kept current by Dependabot)
 #   - static, stripped, reproducible Go binary owned by root and read-only
 #   - runs as UID/GID 1000 with no root entrypoint and no su-exec
 #   - works with a read-only root filesystem: only /app/data and the bind-mounted
 #     /app/config.json need to be writable
 #   - built-in health check through `gphotos2immich healthcheck`
 
-FROM golang:1.27-alpine3.25 AS builder
+FROM golang:1.27-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 WORKDIR /src
 COPY go.mod go.sum* ./
@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 # tag with a current Go toolchain. The prebuilt release binary embeds an older
 # Go standard library with HIGH findings that upstream has not yet rebuilt.
 # Same flags as upstream's Linux CLI release build.
-FROM golang:1.27-alpine3.25 AS gotohp
+FROM golang:1.27-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS gotohp
 
 # When changing this, compare supportedFormats in its core/upload.go with pkg/gphotos/formats.go.
 ARG GOTOHP_VERSION=v0.11.1
@@ -35,7 +35,7 @@ WORKDIR /src
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -tags cli -trimpath -buildvcs=false -ldflags="-w -s" -o /gotohp-cli .
 
-FROM alpine:3.25
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 LABEL org.opencontainers.image.title="gPhotos2Immich" \
       org.opencontainers.image.description="Google Photos album sync for Immich (hardened fork)" \
